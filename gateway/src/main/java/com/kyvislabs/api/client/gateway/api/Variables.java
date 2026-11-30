@@ -6,6 +6,7 @@ import com.inductiveautomation.ignition.gateway.secrets.SecretConfig;
 import com.kyvislabs.api.client.common.exceptions.APIException;
 import com.kyvislabs.api.client.gateway.api.interfaces.VariableStore;
 import com.kyvislabs.api.client.gateway.api.interfaces.YamlParser;
+import com.kyvislabs.api.client.gateway.records.APICredentials;
 import com.kyvislabs.api.client.gateway.records.APIResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,31 +48,12 @@ public class Variables implements YamlParser, VariableStore {
         if (resource.variables() != null) {
             for (APIResource.APIVariable variable : resource.variables()) {
                 logger.debug("Loading variable '" + variable.key() + "' from APIResource");
-                String value = null;
-                if (variable.sensitive()) {
-                    // Sensitive variables always come from the encrypted field, regardless of
-                    // whether plainValue happens to be populated (it shouldn't be, but this way a
-                    // secret can never be read back from the wrong, unencrypted field).
-                    if (variable.value() != null) {
-                        try (Plaintext plaintext = Secret.create(api.getGatewayContext(), variable.value()).getPlaintext()) {
-                            value = plaintext.getAsString();
-                        } catch (Throwable t) {
-                            logger.warn("Could not decrypt variable '" + variable.key() + "': " + t.getMessage());
-                        }
-                    }
-                } else if (variable.plainValue() != null) {
-                    value = variable.plainValue();
-                } else if (variable.value() != null) {
+                if (!variable.sensitive() && variable.plainValue() == null && variable.value() != null) {
                     // Legacy: resources persisted before plainValue existed have every variable
-                    // encrypted regardless of sensitivity. Decrypt so this non-sensitive variable
-                    // still reads correctly, and flag it for migration to plain-text storage below.
-                    try (Plaintext plaintext = Secret.create(api.getGatewayContext(), variable.value()).getPlaintext()) {
-                        value = plaintext.getAsString();
-                    } catch (Throwable t) {
-                        logger.warn("Could not decrypt variable '" + variable.key() + "': " + t.getMessage());
-                    }
+                    // encrypted regardless of sensitivity - flag it for migration below.
                     legacyEncryptedNonSensitive.add(variable.key());
                 }
+                String value = readValue(variable);
                 variableValues.put(variable.key(), value);
                 variableMeta.put(variable.key(), new VariableMeta(
                         variable.required(), variable.sensitive(), variable.hidden()
@@ -89,6 +71,155 @@ public class Variables implements YamlParser, VariableStore {
             api.getGatewayContext().getExecutionManager().executeOnce(this::persist);
         }
         // ---- END TEMPORARY MIGRATION ----
+
+        // Runtime auth state (tokens, expirations, authorization codes) lives in this API's separate
+        // credentials resource - see APICredentials. Overlay it on top of whatever APIResource had:
+        // an entry there (even an explicitly cleared one) always wins.
+        Optional<APICredentials> credentials = api.getAPIManager().findCredentials(api.getName());
+        Set<String> inCredentials = new HashSet<>();
+        if (credentials.isPresent() && credentials.get().variables() != null) {
+            for (APIResource.APIVariable variable : credentials.get().variables()) {
+                variableValues.put(variable.key(), readValue(variable));
+                variableMeta.put(variable.key(), new VariableMeta(variable.required(), variable.sensitive(), variable.hidden()));
+                inCredentials.add(variable.key());
+            }
+        }
+
+        // ---- TEMPORARY MIGRATION (credentials split) - safe to delete once every gateway has run a
+        // version with the separate credentials resource ----
+        // Runtime auth state used to be persisted inside APIResource. Move any still found there into
+        // the credentials resource (unless it already has a newer value) and strip it from APIResource
+        // - one last APIResource change, so at most one more reload of this API. Deferred off this
+        // thread for the same reason as the migration above.
+        Set<String> runtimeKeysInResource = new HashSet<>();
+        if (resource.variables() != null) {
+            for (APIResource.APIVariable variable : resource.variables()) {
+                if (isRuntimeState(variable.required(), variable.hidden())) {
+                    runtimeKeysInResource.add(variable.key());
+                }
+            }
+        }
+        if (!runtimeKeysInResource.isEmpty()) {
+            Set<String> toCarryOver = new HashSet<>(runtimeKeysInResource);
+            toCarryOver.removeAll(inCredentials);
+            api.getGatewayContext().getExecutionManager().executeOnce(() -> migrateRuntimeState(runtimeKeysInResource, toCarryOver));
+        }
+        // ---- END TEMPORARY MIGRATION ----
+    }
+
+    /**
+     * Runtime auth state - maintained by the auth flows themselves rather than entered by a user - is
+     * declared hidden and not required (see the initializeVariables() of each auth type, and
+     * TokenAuth's "auth-" tokens). It's persisted to the API's credentials resource, which doesn't
+     * reload the API when it changes; everything else is configuration and lives in APIResource.
+     */
+    static boolean isRuntimeState(boolean required, boolean hidden) {
+        return hidden && !required;
+    }
+
+    private String readValue(APIResource.APIVariable variable) {
+        if (variable.sensitive() || variable.plainValue() == null) {
+            // Sensitive variables always come from the encrypted field, regardless of whether
+            // plainValue happens to be populated (it shouldn't be, but this way a secret can never be
+            // read back from the wrong, unencrypted field). Non-sensitive variables persisted before
+            // plainValue existed are also only in the encrypted field.
+            if (variable.value() != null) {
+                try (Plaintext plaintext = Secret.create(api.getGatewayContext(), variable.value()).getPlaintext()) {
+                    return plaintext.getAsString();
+                } catch (Throwable t) {
+                    logger.warn("Could not decrypt variable '" + variable.key() + "': " + t.getMessage());
+                }
+            }
+            return null;
+        }
+        return variable.plainValue();
+    }
+
+    private void migrateRuntimeState(Set<String> runtimeKeysInResource, Set<String> toCarryOver) {
+        try {
+            if (!toCarryOver.isEmpty()) {
+                logger.info("Moving " + toCarryOver.size() + " runtime auth variable(s) to the credentials resource: " + toCarryOver);
+                writeCredentials(toCarryOver, snapshot(toCarryOver));
+            }
+            api.persistResource(current -> {
+                List<APIResource.APIVariable> kept = new ArrayList<>();
+                if (current.variables() != null) {
+                    for (APIResource.APIVariable v : current.variables()) {
+                        if (!runtimeKeysInResource.contains(v.key())) {
+                            kept.add(v);
+                        }
+                    }
+                }
+                return new APIResource(current.enabled(), current.configuration(), kept, current.certificate());
+            });
+        } catch (Throwable t) {
+            logger.error("Error moving runtime auth variables to the credentials resource", t);
+        }
+    }
+
+    /**
+     * Applies credentials persisted elsewhere (typically a redundant peer's token refresh arriving via
+     * config sync, or the echo of this instance's own write) to the in-memory values, without a
+     * reload. A key with a local change that hasn't been persisted yet is left alone.
+     */
+    public void applyRuntimeState(APICredentials credentials) {
+        if (credentials.variables() == null) {
+            return;
+        }
+        for (APIResource.APIVariable variable : credentials.variables()) {
+            String value = readValue(variable);
+            synchronized (variableValues) {
+                if (dirtyKeys.contains(variable.key())) {
+                    continue;
+                }
+                variableValues.put(variable.key(), value);
+                variableMeta.put(variable.key(), new VariableMeta(variable.required(), variable.sensitive(), variable.hidden()));
+                configurationVariables.add(variable.key());
+            }
+        }
+    }
+
+    private Map<String, Map.Entry<String, VariableMeta>> snapshot(Set<String> keys) {
+        Map<String, Map.Entry<String, VariableMeta>> result = new HashMap<>();
+        synchronized (variableValues) {
+            for (String key : keys) {
+                result.put(key, new AbstractMap.SimpleEntry<>(variableValues.get(key),
+                        variableMeta.getOrDefault(key, new VariableMeta(false, false, false))));
+            }
+        }
+        return result;
+    }
+
+    private APIResource.APIVariable toPersisted(String key, String value, VariableMeta meta) {
+        // A null value means "never set"/"cleared" and must stay null through the round-trip -
+        // encoding it as an empty-string secret would turn "unset" into a permanent "" after the next
+        // load. Only sensitive variables go through encryption (value/SecretConfig); everything else
+        // is stored as plain text (plainValue) so the config isn't opaque ciphertext for ordinary,
+        // non-secret settings.
+        return new APIResource.APIVariable(
+                key,
+                meta.sensitive() && value != null ? toSecretConfig(value) : null,
+                !meta.sensitive() ? value : null,
+                meta.required(),
+                meta.sensitive(),
+                meta.hidden()
+        );
+    }
+
+    private void writeCredentials(Set<String> keys, Map<String, Map.Entry<String, VariableMeta>> values) {
+        api.getAPIManager().updateCredentials(api.getName(), current -> {
+            Map<String, APIResource.APIVariable> merged = new LinkedHashMap<>();
+            if (current.variables() != null) {
+                for (APIResource.APIVariable v : current.variables()) {
+                    merged.put(v.key(), v);
+                }
+            }
+            for (String key : keys) {
+                Map.Entry<String, VariableMeta> entry = values.get(key);
+                merged.put(key, toPersisted(key, entry.getKey(), entry.getValue()));
+            }
+            return new APICredentials(new ArrayList<>(merged.values()));
+        });
     }
 
     // Guards batchUpdate() below. Each individual setVariable(String,Object)/clearVariable() call
@@ -236,10 +367,11 @@ public class Variables implements YamlParser, VariableStore {
     }
 
     /**
-     * Persists changed variable values back into the API's ConfigurationManager resource so they
-     * survive a gateway restart. Only config-declared and "auth-" prefixed variables are persisted -
-     * matching the old (8.1) cleanup behavior in initComplete() - anything else stays in-memory only
-     * for the lifetime of this API instance.
+     * Persists changed variable values so they survive a gateway restart (and reach a redundant
+     * backup). Runtime auth state goes to the API's credentials resource, which does not reload the
+     * API; configuration variables go to its APIResource, which does. Only config-declared and
+     * "auth-" prefixed variables are persisted - matching the old (8.1) cleanup behavior in
+     * initComplete() - anything else stays in-memory only for the lifetime of this API instance.
      *
      * Merges just the dirty keys into whatever's CURRENTLY persisted, rather than overwriting the
      * whole variables list from this instance's own in-memory snapshot. This module reloads the
@@ -253,54 +385,52 @@ public class Variables implements YamlParser, VariableStore {
      * other; only genuine same-key races are still last-write-wins, which is unavoidable.
      */
     private void persist() {
-        Map<String, String> dirtySnapshot = new HashMap<>();
-        Map<String, VariableMeta> dirtyMeta = new HashMap<>();
-        Set<String> keysToWrite;
+        Map<String, Map.Entry<String, VariableMeta>> dirtySnapshot = new HashMap<>();
+        Set<String> runtimeKeys = new HashSet<>();
+        Set<String> configKeys = new HashSet<>();
         synchronized (variableValues) {
             if (dirtyKeys.isEmpty()) {
                 return;
             }
-            keysToWrite = new HashSet<>(dirtyKeys);
-            for (String key : keysToWrite) {
-                dirtySnapshot.put(key, variableValues.get(key));
-                dirtyMeta.put(key, variableMeta.getOrDefault(key, new VariableMeta(false, false, false)));
-            }
+            Set<String> keysToWrite = new HashSet<>(dirtyKeys);
             dirtyKeys.removeAll(keysToWrite);
-        }
-
-        api.persistResource(current -> {
-            Map<String, APIResource.APIVariable> merged = new LinkedHashMap<>();
-            if (current.variables() != null) {
-                for (APIResource.APIVariable v : current.variables()) {
-                    merged.put(v.key(), v);
-                }
-            }
-
             for (String key : keysToWrite) {
                 if (!configurationVariables.contains(key) && !key.startsWith("auth-")) {
                     continue;
                 }
-                VariableMeta meta = dirtyMeta.get(key);
-                String value = dirtySnapshot.get(key);
-                // A null value means "never set"/"cleared" and must stay null through the round-trip
-                // - encoding it as an empty-string secret here would turn "unset" into a permanent
-                // "" after the next reload (variable.value() != null in the constructor above),
-                // which broke code like OAuth2.hasExpired() that only special-cases null, not "".
-                // Only sensitive variables go through encryption (value/SecretConfig) - everything
-                // else is stored as plain text (plainValue) so the config isn't opaque ciphertext for
-                // ordinary, non-secret settings.
-                merged.put(key, new APIResource.APIVariable(
-                        key,
-                        meta.sensitive() && value != null ? toSecretConfig(value) : null,
-                        !meta.sensitive() ? value : null,
-                        meta.required(),
-                        meta.sensitive(),
-                        meta.hidden()
-                ));
+                VariableMeta meta = variableMeta.getOrDefault(key, new VariableMeta(false, false, false));
+                dirtySnapshot.put(key, new AbstractMap.SimpleEntry<>(variableValues.get(key), meta));
+                if (isRuntimeState(meta.required(), meta.hidden())) {
+                    runtimeKeys.add(key);
+                } else {
+                    configKeys.add(key);
+                }
             }
+        }
 
-            return new APIResource(current.enabled(), current.configuration(), new ArrayList<>(merged.values()), current.certificate());
-        });
+        // Runtime auth state: its own resource, which syncs to a redundant backup but doesn't reload
+        // the API. (This used to go through persistResource() below, so every token refresh reloaded
+        // the whole API.)
+        if (!runtimeKeys.isEmpty()) {
+            writeCredentials(runtimeKeys, dirtySnapshot);
+        }
+
+        // Configuration (anything a user sets) - changing it reloads the API, as it should.
+        if (!configKeys.isEmpty()) {
+            api.persistResource(current -> {
+                Map<String, APIResource.APIVariable> merged = new LinkedHashMap<>();
+                if (current.variables() != null) {
+                    for (APIResource.APIVariable v : current.variables()) {
+                        merged.put(v.key(), v);
+                    }
+                }
+                for (String key : configKeys) {
+                    Map.Entry<String, VariableMeta> entry = dirtySnapshot.get(key);
+                    merged.put(key, toPersisted(key, entry.getKey(), entry.getValue()));
+                }
+                return new APIResource(current.enabled(), current.configuration(), new ArrayList<>(merged.values()), current.certificate());
+            });
+        }
     }
 
     private SecretConfig toSecretConfig(String plaintextValue) {

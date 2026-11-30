@@ -23,6 +23,7 @@ import com.kyvislabs.api.client.gateway.api.functions.actions.actions.StoreFileA
 import com.kyvislabs.api.client.gateway.api.functions.actions.actions.StoreFileServlet;
 import com.kyvislabs.api.client.gateway.api.webhooks.Webhook;
 import com.kyvislabs.api.client.gateway.api.webhooks.WebhookServlet;
+import com.kyvislabs.api.client.gateway.records.APICredentials;
 import com.kyvislabs.api.client.gateway.records.APIResource;
 import com.kyvislabs.api.client.gateway.records.ResourceTypes;
 import jakarta.servlet.http.HttpServletResponse;
@@ -67,6 +68,7 @@ public class APIManager {
     private Map<String, API> apiConfigurations;
     private KeyStore keyStore;
     private APIResourceHandler resourceHandler;
+    private CredentialsResourceHandler credentialsHandler;
     // One lock per API name so updateResource()'s read-modify-write can't race with itself. Two
     // functions on independent scheduled-executor threads (e.g. an OAuth2 token refresh and a
     // variable clear) can both call updateResource() for the same API at once; without this,
@@ -108,6 +110,10 @@ public class APIManager {
         gatewayContext.getWebResourceManager().addServlet(Webhook.SERVLET_PATH, WebhookServlet.class);
         gatewayContext.getWebResourceManager().addServlet(StoreFileAction.SERVLET_PATH, StoreFileServlet.class);
 
+        // Credentials first, so each API's runtime auth state is available when it starts below.
+        credentialsHandler = new CredentialsResourceHandler(gatewayContext, ResourceTypes.CREDENTIALS_RESOURCE_TYPE_META);
+        credentialsHandler.startup();
+
         resourceHandler = new APIResourceHandler(gatewayContext, ResourceTypes.API_RESOURCE_TYPE_META);
         resourceHandler.startup();
 
@@ -141,6 +147,14 @@ public class APIManager {
                 resourceHandler.shutdown();
             } catch (Throwable ex) {
                 logger.error("Error shutting down resource handler", ex);
+            }
+        }
+
+        if (credentialsHandler != null) {
+            try {
+                credentialsHandler.shutdown();
+            } catch (Throwable ex) {
+                logger.error("Error shutting down credentials handler", ex);
             }
         }
 
@@ -260,6 +274,109 @@ public class APIManager {
                 logger.error("Error persisting updated resource for '" + name + "'", ex);
             }
         }
+    }
+
+    /**
+     * The runtime auth state persisted for {@code name}, if any - see {@link APICredentials}.
+     */
+    public Optional<APICredentials> findCredentials(String name) {
+        if (credentialsHandler == null) {
+            return Optional.empty();
+        }
+        return credentialsHandler.findResource(name).map(DecodedResource::config);
+    }
+
+    /**
+     * Persists runtime auth state for an API (creating its credentials resource on first use). Unlike
+     * {@link #updateResource}, this does NOT reload the API - the change is to a separate resource
+     * type that only {@link CredentialsResourceHandler} listens to - but it still syncs to a redundant
+     * backup like any other config resource.
+     */
+    public void updateCredentials(String name, UnaryOperator<APICredentials> mutator) {
+        Object lock = resourceUpdateLocks.computeIfAbsent("credentials:" + name, n -> new Object());
+        synchronized (lock) {
+            final int maxAttempts = 5;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+                try {
+                    Optional<DecodedResource<APICredentials>> existing = credentialsHandler.findResource(name);
+                    if (existing.isEmpty()) {
+                        APICredentials created = mutator.apply(new APICredentials(new ArrayList<>()));
+                        credentialsHandler.create(name, created).get(15, TimeUnit.SECONDS);
+                    } else {
+                        APICredentials updated = mutator.apply(existing.get().config());
+                        credentialsHandler.modify(name, updated).get(15, TimeUnit.SECONDS);
+                    }
+                    return;
+                } catch (PushException ex) {
+                    if (attempt == maxAttempts) {
+                        logger.error("Error persisting credentials for '" + name + "' after " + maxAttempts + " attempts", ex);
+                        return;
+                    }
+                    logger.debug("Conflict persisting credentials for '" + name + "', retrying (attempt " + attempt + " of " + maxAttempts + ")");
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    if (cause instanceof PushException && attempt < maxAttempts) {
+                        logger.debug("Conflict persisting credentials for '" + name + "', retrying (attempt " + attempt + " of " + maxAttempts + ")");
+                        continue;
+                    }
+                    logger.error("Error persisting credentials for '" + name + "'", cause != null ? cause : ex);
+                    return;
+                } catch (Throwable ex) {
+                    logger.error("Error persisting credentials for '" + name + "'", ex);
+                    return;
+                }
+            }
+        }
+    }
+
+    private void deleteCredentialsAsync(String name) {
+        gatewayContext.getExecutionManager().executeOnce(() -> {
+            Object lock = resourceUpdateLocks.computeIfAbsent("credentials:" + name, n -> new Object());
+            synchronized (lock) {
+                try {
+                    if (credentialsHandler.findResource(name).isPresent()) {
+                        credentialsHandler.delete(name).get(15, TimeUnit.SECONDS);
+                    }
+                } catch (Throwable ex) {
+                    // E.g. on a redundant backup, where the primary's own delete is what syncs over.
+                    logger.debug("Could not delete credentials for '" + name + "': " + ex.getMessage());
+                }
+            }
+        });
+    }
+
+    private void renameCredentialsAsync(String oldName, String newName) {
+        gatewayContext.getExecutionManager().executeOnce(() -> {
+            Optional<APICredentials> existing = findCredentials(oldName);
+            if (existing.isEmpty()) {
+                return;
+            }
+            updateCredentials(newName, current -> existing.get());
+            deleteCredentialsAsync(oldName);
+        });
+    }
+
+    /**
+     * Restarts an API from its current resource. Previously, every runtime variable change reloaded
+     * the API as a side effect; now that auth state no longer does, user-driven auth steps that need
+     * the API to start over (a new authorization code, a 2FA code) call this explicitly.
+     */
+    public void reloadAPI(String name) {
+        gatewayContext.getExecutionManager().executeOnce(() -> {
+            try {
+                Optional<DecodedResource<APIResource>> resource = resourceHandler.findResource(name);
+                if (resource.isEmpty()) {
+                    return;
+                }
+                API old = apiConfigurations.remove(name);
+                if (old != null) {
+                    old.shutdown();
+                }
+                apiAddAndStartup(name, resource.get().config());
+            } catch (Throwable ex) {
+                logger.error("Error reloading API '" + name + "'", ex);
+            }
+        });
     }
 
     /**
@@ -472,6 +589,9 @@ public class APIManager {
                     api.getVariables().setVariable(OAuth2.VARIABLE_2FA_CODE, body.code());
                     api.getVariables().clearVariable(OAuth2.VARIABLE_2FA_CODE_WAITING);
                 });
+                // Auth state no longer reloads the API on its own (see APICredentials) - restart it so
+                // it picks up the change from a clean state.
+                reloadAPI(api.getName());
                 return Map.of("success", true);
             } catch (APIException ex) {
                 httpServletResponse.sendError(HttpServletResponse.SC_NOT_FOUND, ex.getMessage());
@@ -491,6 +611,9 @@ public class APIManager {
                     api.getVariables().clearVariable(OAuth2.VARIABLE_2FA_CODE);
                     api.getVariables().clearVariable(OAuth2.VARIABLE_2FA_CODE_WAITING);
                 });
+                // Auth state no longer reloads the API on its own (see APICredentials) - restart it so
+                // it picks up the change from a clean state.
+                reloadAPI(api.getName());
                 return Map.of("success", true);
             } catch (APIException ex) {
                 httpServletResponse.sendError(HttpServletResponse.SC_NOT_FOUND, ex.getMessage());
@@ -548,6 +671,9 @@ public class APIManager {
 
             // Shutdown the old instance if it exists
             String oldName = modified.oldResource() != null ? modified.oldResource().name() : name;
+            if (!oldName.equals(name)) {
+                renameCredentialsAsync(oldName, name);
+            }
             if (apiConfigurations.containsKey(oldName)) {
                 try {
                     apiConfigurations.get(oldName).shutdown();
@@ -564,6 +690,7 @@ public class APIManager {
         public void onResourceRemoved(DecodedResource<APIResource> resource) {
             String name = resource.name();
             logger.debug("API resource removed: " + name);
+            deleteCredentialsAsync(name);
             if (apiConfigurations.containsKey(name)) {
                 try {
                     API api = apiConfigurations.get(name);
@@ -574,6 +701,35 @@ public class APIManager {
                     logger.error("Error shutting down " + name, ex);
                 }
             }
+        }
+    }
+
+    /**
+     * Applies credentials changes that didn't come from the running API instance itself - most
+     * importantly a redundant peer's token refresh arriving via config sync - to that instance's
+     * in-memory variables, without reloading it.
+     */
+    private class CredentialsResourceHandler extends NamedResourceHandler<APICredentials> {
+
+        CredentialsResourceHandler(GatewayContext gatewayContext, ResourceTypeMeta<APICredentials> meta) {
+            super(gatewayContext, meta);
+        }
+
+        private void apply(String name, APICredentials credentials) {
+            API api = apiConfigurations.get(name);
+            if (api != null && credentials != null) {
+                api.getVariables().applyRuntimeState(credentials);
+            }
+        }
+
+        @Override
+        public void onResourceAdded(DecodedResource<APICredentials> resource) {
+            apply(resource.name(), resource.config());
+        }
+
+        @Override
+        public void onResourceUpdated(ModifiedResource<APICredentials> modified) {
+            apply(modified.newResource().name(), modified.newResource().config());
         }
     }
 }

@@ -51,6 +51,9 @@ public class GatewayHook extends AbstractGatewayModuleHook {
         gatewayContext.getConfigurationManager()
                 .getResourceTypeMetaRegistry()
                 .register(ResourceTypes.API_RESOURCE_TYPE_META);
+        gatewayContext.getConfigurationManager()
+                .getResourceTypeMetaRegistry()
+                .register(ResourceTypes.CREDENTIALS_RESOURCE_TYPE_META);
 
         // Register navigation page (React UI)
         gatewayContext.getWebResourceManager()

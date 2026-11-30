@@ -654,8 +654,9 @@ public class OAuth2 extends AbstractAuthType {
 
     /**
      * Stores a newly received authorization code (and the PKCE verifier of the attempt it belongs
-     * to), discarding any tokens from a previous authorization. Persisted as one change, which
-     * reloads the API; the reloaded instance exchanges the code on its next execution.
+     * to), discarding any tokens from a previous authorization, then restarts the API (it may be
+     * paused waiting for authorization). The restarted instance exchanges the code on its next
+     * execution.
      */
     public void setAuthorizationCode(String authorizationCode, String codeVerifier) {
         // Batched into one persist/reload - see Variables.batchUpdate() for why.
@@ -671,6 +672,9 @@ public class OAuth2 extends AbstractAuthType {
                 api.getVariables().clearVariable(OAuth2.VARIABLE_BEARER_ACCESS_TOKEN);
             }
         });
+        // Auth state is persisted to the credentials resource, which (unlike the API's configuration)
+        // doesn't reload the API by itself - restart it explicitly.
+        api.getAPIManager().reloadAPI(api.getName());
     }
 
     /**
