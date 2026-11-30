@@ -30,6 +30,10 @@ public class Webhook {
     private Function remove;
     private Function handle;
     private Map<String, WebhookKey> webhookKeys;
+    // Set once this instance is torn down (reload/removal). Checked before re-arming any timer or
+    // writing the key file, so work already in flight on the outgoing instance can't resurrect its
+    // timers or overwrite keys the incoming instance has since written.
+    private volatile boolean shutdown = false;
 
     public Webhook(API api, String name) {
         this.logger = LoggerFactory.getLogger(String.format("API.%s.Webhook.%s", api.getName(), name));
@@ -49,7 +53,7 @@ public class Webhook {
             for (WebhookKeyStore.PersistedWebhookKey webhookKey : WebhookKeyStore.read(api.getGatewayContext().getSystemManager().getDataDir(), api.getName(), name)) {
                 logger.debug("Restoring persisted webhook key '" + webhookKey.key() + "'");
                 Date ttlDate = webhookKey.ttl() != null ? new Date(webhookKey.ttl()) : null;
-                webhookKeys.put(webhookKey.key(), new WebhookKey(this, webhookKey.key(), webhookKey.id(), getServletUrl(webhookKey.key()), ttlDate));
+                webhookKeys.put(webhookKey.key(), new WebhookKey(this, webhookKey.key(), webhookKey.id(), getServletUrl(webhookKey.key()), ttlDate, webhookKey.ttlDays()));
             }
         } catch (Throwable t) {
             logger.error("Error reading persisted webhook keys", t);
@@ -148,7 +152,7 @@ public class Webhook {
     private WebhookKey addWebhookKey(String key, String id, Integer ttl) {
         String url = getServletUrl(key);
         Date ttlDate = getWebhookTTLDate(ttl);
-        WebhookKey webhookKeyObj = new WebhookKey(this, key, id, url, ttlDate);
+        WebhookKey webhookKeyObj = new WebhookKey(this, key, id, url, ttlDate, ttl);
         getWebhookKeys().put(key, webhookKeyObj);
         persistWebhookKeys();
         return webhookKeyObj;
@@ -163,11 +167,16 @@ public class Webhook {
      * the live map, just not concurrently.
      */
     synchronized void persistWebhookKeys() {
+        if (shutdown) {
+            logger.debug("Not persisting webhook keys from a shut-down instance");
+            return;
+        }
         List<WebhookKeyStore.PersistedWebhookKey> entries = getWebhookKeys().values().stream()
                 .map(webhookKey -> new WebhookKeyStore.PersistedWebhookKey(
                         webhookKey.getKey(),
                         webhookKey.getId(),
-                        webhookKey.getTtl() != null ? webhookKey.getTtl().getTime() : null
+                        webhookKey.getTtl() != null ? webhookKey.getTtl().getTime() : null,
+                        webhookKey.getTtlDays()
                 ))
                 .collect(Collectors.toList());
 
@@ -183,24 +192,24 @@ public class Webhook {
     }
 
     public String getServletUrl(String key) {
-        HttpURL httpUrl = api.getGatewayContext().getRedundancyManager().getAllHttpAddresses().getMasterAddresses().get(0);
+        // Copy before setPath() - the address object may be shared gateway state.
+        HttpURL httpUrl = new HttpURL(api.getGatewayContext().getRedundancyManager().getAllHttpAddresses().getMasterAddresses().get(0));
         httpUrl.setPath("/system/" + getServletPath(key));
-        return httpUrl.toStringHTTPS().replace(":443", "");
+        // Only strip an explicit default port (a bare replace also mangled e.g. 4430).
+        return httpUrl.toStringHTTPS().replaceFirst(":443(?=/|$)", "");
     }
 
     public void shutdown() {
         logger.debug("Shutting down");
+        shutdown = true;
 
-        for (String webhookKey : getWebhookKeys().keySet()) {
-            WebhookKey webhookKeyObj = getWebhookKeys().get(webhookKey);
-            if (webhookKeyObj.getTtlFuture() != null) {
-                // false, not true: this can be called from inside the TTL future's own currently-
-                // executing WebhookRunnable (if its check/add call triggers needsAuth() -> pause() ->
-                // here for this same webhook), where interrupting would interrupt the calling thread
-                // itself. See Schedule.shutdown() for the full explanation of this pattern.
-                webhookKeyObj.getTtlFuture().cancel(false);
-            }
+        for (WebhookKey webhookKeyObj : getWebhookKeys().values()) {
+            webhookKeyObj.cancelTimer();
         }
+    }
+
+    public boolean isShutdown() {
+        return shutdown;
     }
 
     public synchronized API getApi() {

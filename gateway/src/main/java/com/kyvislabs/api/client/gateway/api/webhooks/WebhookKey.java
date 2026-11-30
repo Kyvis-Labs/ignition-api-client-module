@@ -21,13 +21,22 @@ public class WebhookKey implements VariableStore, WriteHandler {
     private ScheduledFuture ttlFuture;
     private Date lastCheck;
     private boolean exists;
+    // TTL period (days) this key was created with, used to renew `ttl` after each successful
+    // check/add. Null if unknown (keys persisted by older versions) - falls back to the webhook's.
+    private Integer ttlDays;
+    private volatile boolean removed = false;
+    private int failedAttempts = 0;
 
-    public WebhookKey(Webhook webhook, String key, String id, String url, Date ttl) {
+    private static final long RETRY_INITIAL_MS = TimeUnit.MINUTES.toMillis(1);
+    private static final long RETRY_MAX_MS = TimeUnit.HOURS.toMillis(1);
+
+    public WebhookKey(Webhook webhook, String key, String id, String url, Date ttl, Integer ttlDays) {
         this.webhook = webhook;
         this.key = key;
         this.id = id;
         this.url = url;
         this.ttl = ttl;
+        this.ttlDays = ttlDays;
         this.lastCheck = null;
         this.exists = false;
 
@@ -56,6 +65,43 @@ public class WebhookKey implements VariableStore, WriteHandler {
 
     public synchronized Date getTtl() {
         return ttl;
+    }
+
+    public synchronized Integer getTtlDays() {
+        return ttlDays;
+    }
+
+    private synchronized Integer effectiveTtlDays() {
+        return ttlDays != null ? ttlDays : webhook.getDefaultTTL();
+    }
+
+    /**
+     * Pushes the TTL out by another period after the external registration was (re)confirmed.
+     * Previously the TTL was fixed at creation, so once it passed, getTTLMs() returned null and the
+     * periodic recheck silently stopped for good after its first run.
+     */
+    private void renewTtl() {
+        Integer days = effectiveTtlDays();
+        if (days == null) {
+            return;
+        }
+        synchronized (this) {
+            this.ttl = webhook.getWebhookTTLDate(days);
+        }
+        webhook.persistWebhookKeys();
+    }
+
+    public void cancelTimer() {
+        ScheduledFuture future = getTtlFuture();
+        if (future != null) {
+            // false, not true: this can be reached from inside the timer's own running task
+            // (check/add -> needsAuth() -> pause() -> shutdown -> here). See Schedule.shutdown().
+            future.cancel(false);
+        }
+    }
+
+    private boolean isActive() {
+        return !removed && !webhook.isShutdown();
     }
 
     public synchronized ScheduledFuture getTtlFuture() {
@@ -167,6 +213,9 @@ public class WebhookKey implements VariableStore, WriteHandler {
     }
 
     public void execute(VariableStore store) {
+        if (!isActive()) {
+            return;
+        }
         webhook.getApi().getGatewayContext().getScheduledExecutorService().execute(new WebhookRunnable(store));
     }
 
@@ -176,6 +225,9 @@ public class WebhookKey implements VariableStore, WriteHandler {
     // that's fine since this only fires for a key that already has a ttl configured, which is the
     // checkOnStart case check/add are written for.
     public void schedule() {
+        if (!isActive()) {
+            return;
+        }
         if (isExists()) {
             if (getTTLMs() != null) {
                 if (getTtlFuture() != null) {
@@ -188,6 +240,25 @@ public class WebhookKey implements VariableStore, WriteHandler {
                 setTtlFuture(webhook.getApi().getGatewayContext().getScheduledExecutorService().schedule(new WebhookRunnable(this), getTTLMs(), TimeUnit.MILLISECONDS));
             }
         }
+    }
+
+    /**
+     * After a failed check/add of an automatically-managed key, try again with exponential backoff
+     * (1 minute doubling up to 1 hour). Previously a failure at startup (e.g. the network not up yet)
+     * left a checkOnStart webhook unregistered until the next reload or restart.
+     */
+    private void scheduleRetry() {
+        if (!isActive()) {
+            return;
+        }
+        long delay;
+        synchronized (this) {
+            delay = Math.min(RETRY_MAX_MS, RETRY_INITIAL_MS << Math.min(failedAttempts, 10));
+            failedAttempts++;
+        }
+        webhook.getLogger().warn(getKey() + ": webhook registration failed, retrying in " + TimeUnit.MILLISECONDS.toSeconds(delay) + "s");
+        cancelTimer();
+        setTtlFuture(webhook.getApi().getGatewayContext().getScheduledExecutorService().schedule(new WebhookRunnable(this), delay, TimeUnit.MILLISECONDS));
     }
 
     public void handleResponse(int statusCode, String contentType, String response) throws APIException {
@@ -218,6 +289,11 @@ public class WebhookKey implements VariableStore, WriteHandler {
 
     private void remove() {
         boolean failed = false;
+
+        // Stop the TTL recheck first - otherwise it later found the webhook missing and re-added it
+        // with the external system for a key that no longer exists locally.
+        removed = true;
+        cancelTimer();
 
         Integer statusCode = webhook.getRemove().callBlocking(this);
         if (statusCode == null || statusCode < 200 || statusCode > 299) {
@@ -254,8 +330,12 @@ public class WebhookKey implements VariableStore, WriteHandler {
 
         @Override
         public void run() {
+            if (!isActive()) {
+                return;
+            }
             try {
                 boolean exists = false;
+                boolean added = false;
 
                 Integer statusCode = webhook.getCheck().callBlocking(store);
                 if (statusCode != null && statusCode >= 200 && statusCode <= 299) {
@@ -270,6 +350,7 @@ public class WebhookKey implements VariableStore, WriteHandler {
                     }
 
                     if (exists) {
+                        added = true;
                         try {
                             setId((String) webhook.getAdd().getVariable("id"));
                         } catch (Throwable ex) {
@@ -278,11 +359,35 @@ public class WebhookKey implements VariableStore, WriteHandler {
                     }
                 }
 
+                if (!isActive()) {
+                    // Removed or shut down while check/add was in flight - don't re-arm anything.
+                    return;
+                }
+
                 setExists(exists);
-                schedule();
+                if (exists) {
+                    synchronized (WebhookKey.this) {
+                        failedAttempts = 0;
+                    }
+                    // A fresh registration starts a new lifetime with the external system. A check that
+                    // merely confirms an existing one keeps the current recheck time, unless that time
+                    // has already passed (the subscription outlived it), in which case push it out so
+                    // rechecks keep happening.
+                    if (added || getTTLMs() == null) {
+                        renewTtl();
+                    }
+                    schedule();
+                } else if (store == WebhookKey.this) {
+                    // Only automatically-managed keys (checkOnStart / TTL recheck) retry on their own;
+                    // a WebhookAction-created key is re-checked by its owning function's schedule.
+                    scheduleRetry();
+                }
                 updateTags();
             } catch (Throwable ex) {
                 webhook.getLogger().error(getKey() + ": Error checking webhook", ex);
+                if (store == WebhookKey.this) {
+                    scheduleRetry();
+                }
             }
         }
     }

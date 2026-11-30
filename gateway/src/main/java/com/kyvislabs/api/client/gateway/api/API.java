@@ -37,7 +37,7 @@ public class API implements WriteHandler {
     private AuthType authType;
     private Headers headers;
     private Session session;
-    private boolean httpsVerification, httpsCertificates;
+    private boolean httpsVerification, httpsCertificates, useGatewayCertificate;
     private KeyStore keyStore;
     private String certificate, privateKey;
     private Webhooks webhooks;
@@ -121,6 +121,10 @@ public class API implements WriteHandler {
 
                 httpsVerification = Boolean.valueOf(yamlMap.getOrDefault("httpsVerification", "true").toString());
                 httpsCertificates = Boolean.valueOf(yamlMap.getOrDefault("httpsCertificates", "false").toString());
+                // Opt-in only: presenting the gateway's own web server certificate as a TLS client
+                // certificate hands the gateway's identity to whatever third party asks for one.
+                // It used to be sent by default to every API that requested a client certificate.
+                useGatewayCertificate = Boolean.valueOf(yamlMap.getOrDefault("useGatewayCertificate", "false").toString());
 
                 if (httpsCertificates) {
                     APIResource.APICertificate cert = resource.certificate();
@@ -329,7 +333,7 @@ public class API implements WriteHandler {
 
         if (isHttpsCertificates() && getKeyStore() != null) {
             builder.keyStore(getKeyStore());
-        } else if (apiManager.getKeyStore() != null) {
+        } else if (useGatewayCertificate && apiManager.getKeyStore() != null) {
             builder.keyStore(apiManager.getKeyStore());
         }
 

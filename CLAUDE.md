@@ -131,7 +131,7 @@ The HTTP client library `net.dongliu.requests` is included as source in the gate
 - **snakeyaml** — YAML parsing of API configurations
 - **json-path** — JSONPath expressions in response handling
 - **jsoup** — HTML/XML parsing
-- Optional JSON libraries (jackson, gson, fastjson) are detected at runtime
+- The bundled requests library's JSON hook uses Gson (supplied by Ignition); the old optional jackson-databind/fastjson bundles were removed for known CVEs and were never used by the module
 
 ## Ignition SDK Notes
 

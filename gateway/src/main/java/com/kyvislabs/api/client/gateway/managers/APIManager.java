@@ -87,9 +87,12 @@ public class APIManager {
             Path path = Paths.get(gatewayContext.getSystemManager().getDataDir().toURI())
                     .getParent().resolve("webserver").resolve("ssl.pfx");
             File sslPfx = new File(path.toString());
-            keyStore.load(new FileInputStream(sslPfx), "ignition".toCharArray());
+            // Only used by APIs that opt in with useGatewayCertificate: true.
+            try (FileInputStream in = new FileInputStream(sslPfx)) {
+                keyStore.load(in, "ignition".toCharArray());
+            }
         } catch (Throwable t) {
-            logger.warn("Ignition is not set up for SSL: " + t.getMessage());
+            logger.debug("Gateway SSL keystore not available (only needed for useGatewayCertificate): " + t.getMessage());
             keyStore = null;
         }
 
@@ -153,6 +156,17 @@ public class APIManager {
             tagManager.shutdown();
         } catch (Throwable ex) {
             logger.error("Error shutting down tag manager", ex);
+        }
+
+        // Unregister the servlets added in startup(). Without this, restarting or upgrading the module
+        // without restarting the gateway left the old classloader's servlets mounted (or collided on
+        // re-registration).
+        for (String servletPath : new String[]{OAuth2.AUTH_TYPE, Webhook.SERVLET_PATH, StoreFileAction.SERVLET_PATH}) {
+            try {
+                gatewayContext.getWebResourceManager().removeServlet(servletPath);
+            } catch (Throwable ex) {
+                logger.warn("Error removing servlet '" + servletPath + "'", ex);
+            }
         }
 
         apiConfigurations.clear();

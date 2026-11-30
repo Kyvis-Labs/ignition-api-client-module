@@ -8,7 +8,6 @@ import com.kyvislabs.api.client.gateway.api.functions.actions.Action;
 import com.kyvislabs.api.client.gateway.api.interfaces.VariableStore;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.lang3.RandomStringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -17,6 +16,7 @@ import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.util.Map;
 
 public class StoreFileAction extends Action {
@@ -78,8 +78,37 @@ public class StoreFileAction extends Action {
         return "/system/" + SERVLET_PATH + "/" + function.getApi().getName() + "/" + accessToken;
     }
 
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final String TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+    // The token is the only thing protecting a stored file (the servlet is reachable without a
+    // gateway login), so it must come from a CSPRNG - RandomStringUtils uses java.util.Random in the
+    // commons-lang3 versions Ignition has shipped.
     private String generateAccessToken() {
-        return RandomStringUtils.randomAlphanumeric(20);
+        StringBuilder sb = new StringBuilder(32);
+        for (int i = 0; i < 32; i++) {
+            sb.append(TOKEN_ALPHABET.charAt(RANDOM.nextInt(TOKEN_ALPHABET.length())));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * fileName/extension are templated, often from the remote API's own response, so they're
+     * untrusted: reject anything that isn't a plain file name, and verify the resolved path still
+     * lands inside this API's directory. Previously a value like "../../../somewhere/file" wrote
+     * wherever the gateway process had write access.
+     */
+    static File resolveInside(File apiDir, String fullFileName) throws APIException {
+        if (fullFileName == null || fullFileName.isBlank() || fullFileName.contains("/") || fullFileName.contains("\\")
+                || fullFileName.contains("\0") || fullFileName.equals(".") || fullFileName.equals("..")) {
+            throw new APIException("Invalid stored file name '" + fullFileName + "'");
+        }
+        Path base = apiDir.toPath().toAbsolutePath().normalize();
+        Path target = base.resolve(fullFileName).normalize();
+        if (!target.getParent().equals(base)) {
+            throw new APIException("Invalid stored file name '" + fullFileName + "'");
+        }
+        return target.toFile();
     }
 
     // fileId is the caller's stable, unique identifier for the remote file (per the README), which
@@ -95,7 +124,7 @@ public class StoreFileAction extends Action {
         try (DirectoryStream<Path> tokenFiles = Files.newDirectoryStream(apiDir, "*.token")) {
             for (Path tokenFile : tokenFiles) {
                 try {
-                    if (Files.readString(tokenFile).trim().equals(fullFileName)) {
+                    if (Files.readString(tokenFile).lines().findFirst().orElse("").trim().equals(fullFileName)) {
                         Files.delete(tokenFile);
                     }
                 } catch (IOException ex) {
@@ -128,16 +157,17 @@ public class StoreFileAction extends Action {
                 apiDir.mkdir();
             }
 
-            FileUtils.writeByteArrayToFile(new File(apiDir, fullFileName), fileBytes);
+            File targetFile = resolveInside(apiDir, fullFileName);
+            FileUtils.writeByteArrayToFile(targetFile, fileBytes);
 
             // Remove any previously-issued token file(s) for this fileName so old access URLs stop
             // working and we don't accumulate one orphaned token file per execution.
             removeExistingTokenFiles(apiDir.toPath(), fullFileName);
 
-            // Write a token file that maps accessToken -> fullFileName
-            // This replaces the DB record for StoreFileServlet lookup
+            // Write a token file that maps accessToken -> fullFileName (line 1) and the configured
+            // content type (line 2) for StoreFileServlet. Older token files have only line 1.
             File tokenFile = new File(apiDir, accessToken + ".token");
-            Files.writeString(tokenFile.toPath(), fullFileName);
+            Files.writeString(tokenFile.toPath(), fullFileName + "\n" + getContentType());
 
             // Write an id marker file so storeFileIdNotExists can check existence by fileId
             File idFile = new File(apiDir, getIdMarkerFileName(fileId));
