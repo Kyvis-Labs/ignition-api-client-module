@@ -77,6 +77,10 @@ export const getAPIClientPageStyles = makeStyles()((theme: any) => {
     acModal: {
       display: 'flex',
       flexDirection: 'column',
+      // Room for the configuration builder.
+      width: 'min(1000px, 92vw)',
+      maxHeight: '85vh',
+      overflowY: 'auto',
     },
     acModalFooter: {
       display: 'flex',

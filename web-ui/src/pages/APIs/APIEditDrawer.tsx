@@ -25,7 +25,7 @@ const APIEditDrawer = ({ open, onClose, onComplete, apiName, context }: APIEditD
     <Drawer open={open} anchor={'right'} id={`drawer-${apiName}`}>
       <DrawerTemplate
         path={[`Edit ${apiName}`]}
-        size={DrawerTemplateSize.SMALL}
+        size={DrawerTemplateSize.LARGE}
         onClose={onClose}
         onCancel={onClose}
         onComplete={onComplete}
@@ -36,7 +36,7 @@ const APIEditDrawer = ({ open, onClose, onComplete, apiName, context }: APIEditD
       >
         <div className={acForm}>
           <Form context={context} id="api-edit" className={acFormRoot}>
-            <APIForm isEdit={true} />
+            <APIForm isEdit={true} context={context} />
           </Form>
         </div>
       </DrawerTemplate>

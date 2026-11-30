@@ -1,0 +1,146 @@
+import { utils } from '@inductiveautomation/ignition-web-ui';
+
+const { makeStyles } = utils;
+
+export const getBuilderStyles = makeStyles()((theme: any) => ({
+  editor: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0.75rem',
+    minWidth: 0,
+  },
+  errors: {
+    border: `1px solid ${theme.palette.error.mainVar}`,
+    borderRadius: 4,
+    padding: '0.5rem 0.75rem',
+    color: theme.palette.error.mainVar,
+    fontSize: '0.85rem',
+    '& ul': { margin: '0.25rem 0 0', paddingLeft: '1.25rem' },
+  },
+  warnings: {
+    border: `1px solid ${theme.palette.warning?.mainVar ?? theme.palette.neutral[40]}`,
+    borderRadius: 4,
+    padding: '0.5rem 0.75rem',
+    fontSize: '0.85rem',
+    '& ul': { margin: '0.25rem 0 0', paddingLeft: '1.25rem' },
+  },
+  section: {
+    border: `1px solid ${theme.palette.neutral[20]}`,
+    borderRadius: 4,
+    padding: '0.75rem 1rem',
+  },
+  sectionTitle: {
+    fontWeight: 600,
+    fontSize: '0.95rem',
+    margin: '0 0 0.5rem',
+  },
+  fieldGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+    gap: '0.75rem 1rem',
+    alignItems: 'start',
+  },
+  field: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0.25rem',
+    minWidth: 0,
+  },
+  fieldWide: {
+    gridColumn: '1 / -1',
+  },
+  label: {
+    fontSize: '0.8rem',
+    fontWeight: 600,
+  },
+  help: {
+    fontSize: '0.75rem',
+    color: theme.palette.neutral[60],
+    lineHeight: 1.3,
+  },
+  textarea: {
+    width: '100%',
+    boxSizing: 'border-box',
+    fontFamily: 'monospace',
+    fontSize: '0.85rem',
+    padding: '0.5rem',
+    borderRadius: 4,
+    border: `1px solid ${theme.palette.neutral[30]}`,
+    background: 'transparent',
+    color: 'inherit',
+    resize: 'vertical',
+  },
+  rows: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0.5rem',
+  },
+  row: {
+    display: 'grid',
+    gridTemplateColumns: '1fr 1fr auto',
+    gap: '0.5rem',
+    alignItems: 'center',
+  },
+  rowSingle: {
+    display: 'grid',
+    gridTemplateColumns: '1fr auto',
+    gap: '0.5rem',
+    alignItems: 'center',
+  },
+  item: {
+    border: `1px solid ${theme.palette.neutral[20]}`,
+    borderRadius: 4,
+    padding: '0.5rem 0.75rem',
+  },
+  itemHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.5rem',
+    cursor: 'pointer',
+    userSelect: 'none',
+    fontWeight: 600,
+  },
+  itemHeaderSpacer: {
+    flex: 1,
+  },
+  itemBody: {
+    marginTop: '0.75rem',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0.75rem',
+  },
+  subTitle: {
+    fontSize: '0.8rem',
+    fontWeight: 600,
+    textTransform: 'uppercase',
+    letterSpacing: '0.04em',
+    color: theme.palette.neutral[70],
+    margin: '0.25rem 0 0',
+  },
+  note: {
+    fontSize: '0.8rem',
+    color: theme.palette.neutral[70],
+    fontStyle: 'italic',
+  },
+  addRow: {
+    display: 'flex',
+    gap: '0.5rem',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+  },
+  yamlArea: {
+    width: '100%',
+    boxSizing: 'border-box',
+    minHeight: 420,
+    fontFamily: 'monospace',
+    fontSize: '0.85rem',
+    lineHeight: 1.45,
+    padding: '0.75rem',
+    borderRadius: 4,
+    border: `1px solid ${theme.palette.neutral[30]}`,
+    background: 'transparent',
+    color: 'inherit',
+    resize: 'vertical',
+    tabSize: 2,
+  },
+}));

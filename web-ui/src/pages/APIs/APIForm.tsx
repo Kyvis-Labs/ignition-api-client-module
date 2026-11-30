@@ -1,8 +1,10 @@
 import React from 'react';
-import { Card, FormControlInput, Checkbox, TextInput, TextArea } from '@inductiveautomation/ignition-web-ui';
+import { UseFormReturn } from 'react-hook-form';
+import { Card, FormControlInput, Checkbox, TextInput } from '@inductiveautomation/ignition-web-ui';
 import { getAPIClientPageStyles } from '../_APIClient.styles';
+import ConfigurationEditor from './builder/ConfigurationEditor';
 
-const APIForm = ({ isEdit }: { isEdit: boolean }) => {
+const APIForm = ({ isEdit, context }: { isEdit: boolean; context: UseFormReturn }) => {
   const {
     classes: { acDrawerCard },
   } = getAPIClientPageStyles();
@@ -19,12 +21,7 @@ const APIForm = ({ isEdit }: { isEdit: boolean }) => {
         />
       </Card>
       <Card title={'CONFIGURATION'} className={acDrawerCard} required={true}>
-        <FormControlInput
-          input={<TextArea initialHeight={300} />}
-          name={'config.configuration'}
-          id={'configuration'}
-          label={'YAML Configuration *'}
-        />
+        <ConfigurationEditor context={context} />
       </Card>
     </div>
   );

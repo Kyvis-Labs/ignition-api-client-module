@@ -31,7 +31,7 @@ const APIAddModal = ({ close, create, context }: APIAddModalProps) => {
       <div className={acModal}>
         <div className={acForm}>
           <Form onSubmit={create} context={context} id="api-add" className={acFormRoot}>
-            <APIForm isEdit={false} />
+            <APIForm isEdit={false} context={context} />
           </Form>
         </div>
         <div className={acModalFooter}>

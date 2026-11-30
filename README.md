@@ -24,7 +24,7 @@ Getting Started
 2. Install the module into Ignition 8.1+
 3. Log into the Ignition Gateway configuration page
 4. Click on `API > APIs` from the menu
-5. Add a new API configuration. Provide the API a name and configuration YAML. Example YAML configurations are found [on GitHub](https://github.com/Kyvis-Labs/API-YAML).
+5. Add a new API configuration. Provide the API a name and build its configuration with the builder tabs (General, Variables, Authentication, Functions, Webhooks), or paste YAML into the YAML tab. Both edit the same YAML: the builder keeps your comments and any settings it doesn't show, and flags common mistakes (missing URLs, calls to functions that don't exist, incomplete OAuth2 settings) before you save. Example YAML configurations are found [on GitHub](https://github.com/Kyvis-Labs/API-YAML).
 6. If the configuration requires sensitive data, such as a username or password, you will need to provide the data by clicking on `More > variables` for that API. 
 <br/><img src="images/more_dropdown.png"/>
 7. If the configuration requires OAuth2 flow, you will need to click on `More > oauth2` for that API.
