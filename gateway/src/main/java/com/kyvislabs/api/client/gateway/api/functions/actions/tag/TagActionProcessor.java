@@ -1,17 +1,24 @@
 package com.kyvislabs.api.client.gateway.api.functions.actions.tag;
 
+import com.inductiveautomation.ignition.common.document.DocumentElement;
+import com.inductiveautomation.ignition.common.gson.JsonParser;
+import com.inductiveautomation.ignition.common.gson.JsonPrimitive;
 import com.inductiveautomation.ignition.common.sqltags.model.types.DataType;
 import com.kyvislabs.api.client.common.exceptions.APIException;
 import com.kyvislabs.api.client.gateway.api.functions.actions.actions.TagAction;
 import com.kyvislabs.api.client.gateway.api.functions.actions.condition.Case;
 import com.kyvislabs.api.client.gateway.api.interfaces.VariableStore;
 import com.kyvislabs.api.client.gateway.managers.TagBuilder;
+import com.kyvislabs.api.client.gateway.managers.TagManager;
 import org.apache.commons.lang3.StringUtils;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.slf4j.Logger;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 public class TagActionProcessor {
@@ -25,6 +32,13 @@ public class TagActionProcessor {
     private List<ConfiguredTag> configuredTags = new ArrayList<>();
     private Map<String, TagBuilder> udtDefs = new LinkedHashMap<>();
     private List<TagBuilder> udtInst = new ArrayList<>();
+    // Canonical paths written by this jsonExpand run (only collected when prune is on).
+    private Set<String> writtenPaths = new HashSet<>();
+
+    // Characters Ignition doesn't allow in a tag name. "/" is deliberately not included: a key
+    // containing it has always produced nested folders, and existing tag trees depend on that. "." is
+    // already replaced with "_" for the whole path by TagManager.
+    private static final Pattern INVALID_NAME_CHARS = Pattern.compile("[\\[\\]{}:'\"\\\\<>|?*]");
 
     public TagActionProcessor(Logger logger, TagAction action) {
         this.logger = logger;
@@ -64,13 +78,20 @@ public class TagActionProcessor {
             }
 
             if (action.getTagAction().equals(TagAction.TagActionEnum.TEXT)) {
-                String tagPath = parentPath + "Value";
+                String tagPath = parentPath + action.getTagName();
                 action.getFunction().getApi().getTagManager().tagUpdate(tagPath, this.response);
+            } else if (action.getTagAction().equals(TagAction.TagActionEnum.DOCUMENT)) {
+                // The whole (filtered) response as one Document tag - bindable as JSON from
+                // Perspective without any per-field tags.
+                String tagPath = parentPath + action.getTagName();
+                writeDocument(tagPath, this.response);
             } else if (action.getTagAction().equals(TagAction.TagActionEnum.SWITCH)) {
-                Case switchCase = action.getSwitchCases().handleResponse(store, response);
+                // this.response, not the method parameter - the parameter is the unfiltered response, which
+                // made `filter` silently ignored for switch actions.
+                Case switchCase = action.getSwitchCases().handleResponse(store, this.response);
                 if (switchCase != null) {
-                    String tagPath = parentPath + switchCase.getVariable("path").getValue(store, response);
-                    action.getFunction().getApi().getTagManager().tagUpdate(tagPath, switchCase.getVariable("value").getValue(store, response));
+                    String tagPath = parentPath + switchCase.getVariable("path").getValue(store, this.response);
+                    action.getFunction().getApi().getTagManager().tagUpdate(tagPath, switchCase.getVariable("value").getValue(store, this.response));
                 }
             } else if (action.getTagAction().equals(TagAction.TagActionEnum.JSONEXPAND) || action.getTagAction().equals(TagAction.TagActionEnum.JSONWRITE)) {
                 // Find all the rename paths if they exist
@@ -107,6 +128,10 @@ public class TagActionProcessor {
 
                 // Writes all of the response values to the tags
                 updateTags(parseObjects);
+
+                if (action.isPrune() && action.getTagAction().equals(TagAction.TagActionEnum.JSONEXPAND)) {
+                    pruneRemovedTags(prefix == null ? "" : prefix);
+                }
 
                 // Register configured tags from UDTs
                 registerUDTTags();
@@ -176,9 +201,10 @@ public class TagActionProcessor {
                 }
                 String newJsonPath = String.format("%s['%s']", jsonPath, key);
                 TagUDT udt = udtPathList.getOrDefault(newJsonPath, new TagUDT());
-                String newPrefix = String.format("%s%s", parentPath, udt.hasName() ? udt.getName() : renamePathList.getOrDefault(newJsonPath, new RenameValue(key)).getName());
+                String safeKey = sanitizeName(key);
+                String newPrefix = String.format("%s%s", parentPath, udt.hasName() ? udt.getName() : renamePathList.getOrDefault(newJsonPath, new RenameValue(safeKey)).getName());
                 if (renamePathList.containsKey(newJsonPath)) {
-                    String origPrefix = String.format("%s%s", parentPath, udt.hasName() ? udt.getName() : key);
+                    String origPrefix = String.format("%s%s", parentPath, udt.hasName() ? udt.getName() : safeKey);
                     renamePathList.get(newJsonPath).setTagPaths(origPrefix, newPrefix);
                 }
                 handleJSONObject(parseObjects, obj, newPrefix, newJsonPath, udt, jsonExpand || udt.isUDT());
@@ -205,7 +231,7 @@ public class TagActionProcessor {
                     String origPrefix = String.format("%s%s", parentPath, "value");
                     renamePathList.get(jsonPath).setTagPaths(origPrefix, newPrefix);
                 }
-                parseObjects.add(new ParseObject(newPrefix, null, input));
+                parseObjects.add(new ParseObject(newPrefix, null, normalizeValue(input)));
             }
         }
 
@@ -213,10 +239,81 @@ public class TagActionProcessor {
     }
 
     private void handleJSONObject(List<ParseObject> parseObjects, Object obj, String newPrefix, String newJsonPath, TagUDT udt, boolean jsonExpand) throws Exception {
-        if (obj instanceof JSONObject || obj instanceof JSONArray) {
+        if (obj instanceof JSONArray && jsonExpand && !udt.isUDT() && !hasUdtBelow(newJsonPath)
+                && action.getArrayMode() == TagAction.ArrayMode.DOCUMENT) {
+            // arrays: document - the whole array as one Document tag instead of numbered folders.
+            parseObjects.add(new ParseObject(newPrefix, newJsonPath, toDocument(obj.toString())));
+        } else if (obj instanceof JSONObject || obj instanceof JSONArray) {
             parseObjects.add(new ParseObject(newPrefix, newJsonPath, udt.getUdt(), iterateJSONObject(newPrefix, newJsonPath, obj, jsonExpand || udt.isUDT())));
         } else if (jsonExpand) {
-            parseObjects.add(new ParseObject(newPrefix, newJsonPath, obj));
+            ParseObject leaf = new ParseObject(newPrefix, newJsonPath, normalizeValue(obj));
+            leaf.explicitNull = obj == null;
+            parseObjects.add(leaf);
+        }
+    }
+
+    private boolean hasUdtBelow(String jsonPath) {
+        for (String udtPath : udtPathList.keySet()) {
+            if (udtPath.startsWith(jsonPath)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String sanitizeName(String name) {
+        return name == null ? null : INVALID_NAME_CHARS.matcher(name).replaceAll("_");
+    }
+
+    /**
+     * org.json hands back BigDecimal/BigInteger for numbers that don't fit a double/long exactly,
+     * which have no tag data type; and with numbers: double, every number becomes a Float8 so a field
+     * that happens to be 0 on the first response doesn't create an integer tag that later truncates
+     * 0.5 to 0.
+     */
+    private Object normalizeValue(Object value) {
+        if (value instanceof BigDecimal bd) {
+            value = bd.doubleValue();
+        } else if (value instanceof BigInteger bi) {
+            value = bi.bitLength() < 64 ? (Object) bi.longValue() : (Object) bi.doubleValue();
+        }
+        if (action.isNumbersAsDouble() && value instanceof Number n) {
+            return n.doubleValue();
+        }
+        return value;
+    }
+
+    static DocumentElement toDocument(String json) {
+        try {
+            return DocumentElement.fromJson(JsonParser.parseString(json));
+        } catch (RuntimeException notJson) {
+            return DocumentElement.fromJson(new JsonPrimitive(json));
+        }
+    }
+
+    private void writeDocument(String tagPath, String json) {
+        // Create as a Document tag up front - otherwise the managed provider infers the type from
+        // the first value written. (An existing tag keeps whatever type it already has.)
+        action.getFunction().getApi().getTagManager().configureTag(tagPath, DataType.Document);
+        action.getFunction().getApi().getTagManager().tagUpdate(tagPath, toDocument(json));
+    }
+
+    private void pruneRemovedTags(String basePath) {
+        Set<String> previous = action.getPreviousPaths().put(basePath, writtenPaths);
+        if (previous == null) {
+            return;
+        }
+        List<String> removed = new ArrayList<>(previous);
+        removed.removeAll(writtenPaths);
+        // Deepest first, so a removed folder's children go before the folder itself.
+        removed.sort(Comparator.comparingInt(String::length).reversed());
+        for (String path : removed) {
+            logger.debug("Pruning tag no longer in response: " + path);
+            try {
+                action.getFunction().getApi().getTagManager().removeTag(path);
+            } catch (Throwable ex) {
+                logger.warn("Error pruning tag '" + path + "'", ex);
+            }
         }
     }
 
@@ -296,13 +393,37 @@ public class TagActionProcessor {
     }
 
     private void updateTags(List<ParseObject> parseObjects) {
+        updateTags(parseObjects, false);
+    }
+
+    private void updateTags(List<ParseObject> parseObjects, boolean insideUdt) {
+        TagManager tagManager = action.getFunction().getApi().getTagManager();
+        boolean track = action.isPrune() && !insideUdt;
         for (ParseObject tag : parseObjects) {
             if (tag.hasValue()) {
-                action.getFunction().getApi().getTagManager().tagUpdate(tag.getTagPath(), tag.getValue());
+                if (tag.getValue() instanceof DocumentElement) {
+                    tagManager.configureTag(tag.getTagPath(), DataType.Document);
+                }
+                tagManager.tagUpdate(tag.getTagPath(), tag.getValue());
+                if (track) {
+                    writtenPaths.add(TagManager.fixTagPath(tag.getTagPath()));
+                }
+            } else if (tag.explicitNull) {
+                // nulls: write - clear the tag rather than leave the previous value standing. Only
+                // for a tag that already exists (a brand-new tag can't get a type from null).
+                if (action.isWriteNulls() && tagManager.tagExists(tag.getTagPath())) {
+                    tagManager.tagUpdate(tag.getTagPath(), null);
+                }
+                if (track) {
+                    writtenPaths.add(TagManager.fixTagPath(tag.getTagPath()));
+                }
             }
 
             if (tag.hasChildren()) {
-                updateTags(tag.getChildren());
+                if (track && !tag.isUdt()) {
+                    writtenPaths.add(TagManager.fixTagPath(tag.getTagPath()));
+                }
+                updateTags(tag.getChildren(), insideUdt || tag.isUdt());
             }
         }
     }
@@ -428,6 +549,8 @@ public class TagActionProcessor {
         private Object value;
         private String udt;
         private List<ParseObject> children;
+        // A JSON null leaf (value is null but the key is present).
+        boolean explicitNull = false;
 
         public ParseObject(String tagPath, String jsonPath, Object value) {
             this(tagPath, jsonPath, value, null, null);

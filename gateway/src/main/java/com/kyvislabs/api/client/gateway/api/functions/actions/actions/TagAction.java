@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class TagAction extends Action {
@@ -28,6 +29,15 @@ public class TagAction extends Action {
     private List<Tag> tags;
     private List<RenameTag> renameTags;
     private Switch switchCases;
+    private String tagName;
+    private ArrayMode arrayMode;
+    private boolean writeNulls;
+    private boolean numbersAsDouble;
+    private boolean prune;
+    // Tag paths written by the previous jsonExpand run, keyed by resolved base path - used by prune
+    // to remove tags for keys that have since disappeared from the response. In memory only: the
+    // first run after a restart/reload has nothing to compare against and prunes nothing.
+    private final Map<String, Set<String>> previousPaths = new ConcurrentHashMap<>();
 
     public TagAction(Function function) {
         super(function);
@@ -62,6 +72,12 @@ public class TagAction extends Action {
             }
         }
 
+        this.tagName = yamlMap.getOrDefault("tagName", "Value").toString();
+        this.arrayMode = ArrayMode.valueOf(yamlMap.getOrDefault("arrays", "expand").toString().toUpperCase());
+        this.writeNulls = "write".equalsIgnoreCase(yamlMap.getOrDefault("nulls", "skip").toString());
+        this.numbersAsDouble = "double".equalsIgnoreCase(yamlMap.getOrDefault("numbers", "auto").toString());
+        this.prune = Boolean.parseBoolean(yamlMap.getOrDefault("prune", "false").toString());
+
         this.tags = Tag.parseTags(version, yamlMap, this);
         this.renameTags = RenameTag.parseRenameTags(version, yamlMap, this);
         this.switchCases.parse(version, yamlMap);
@@ -95,6 +111,31 @@ public class TagAction extends Action {
         return switchCases;
     }
 
+    /** Tag name used by the text and document types (default "Value"). */
+    public synchronized String getTagName() {
+        return tagName;
+    }
+
+    public synchronized ArrayMode getArrayMode() {
+        return arrayMode;
+    }
+
+    public synchronized boolean isWriteNulls() {
+        return writeNulls;
+    }
+
+    public synchronized boolean isNumbersAsDouble() {
+        return numbersAsDouble;
+    }
+
+    public synchronized boolean isPrune() {
+        return prune;
+    }
+
+    public Map<String, Set<String>> getPreviousPaths() {
+        return previousPaths;
+    }
+
     @Override
     public void handleResponse(VariableStore store, int statusCode, String contentType, String response) throws APIException {
         TagActionProcessor processor = new TagActionProcessor(logger, this);
@@ -105,6 +146,15 @@ public class TagAction extends Action {
         JSONWRITE,
         JSONEXPAND,
         TEXT,
+        DOCUMENT,
         SWITCH;
+    }
+
+    /** How jsonExpand handles JSON arrays. */
+    public enum ArrayMode {
+        /** One numbered folder/tag per element (the original behavior). */
+        EXPAND,
+        /** The whole array as a single Document tag. */
+        DOCUMENT;
     }
 }

@@ -5,7 +5,6 @@ import com.inductiveautomation.ignition.common.script.ScriptManager;
 import com.inductiveautomation.ignition.common.script.hints.PropertiesFileDocProvider;
 import com.inductiveautomation.vision.api.client.AbstractClientModuleHook;
 import com.kyvislabs.api.client.common.scripting.ClientAPIsScriptModule;
-import com.kyvislabs.api.client.common.scripting.ScriptFunctionsScriptModulePyWrapper;
 import com.kyvislabs.api.client.common.scripting.interfaces.APIsInterface;
 
 public class ClientHook extends AbstractClientModuleHook {
@@ -24,7 +23,7 @@ public class ClientHook extends AbstractClientModuleHook {
 
         manager.addScriptModule(
                 "system.api",
-                new ScriptFunctionsScriptModulePyWrapper(new ClientAPIsScriptModule(rpc)),
+                new ClientAPIsScriptModule(rpc),
                 new PropertiesFileDocProvider()
         );
     }

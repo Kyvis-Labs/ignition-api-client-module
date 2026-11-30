@@ -25,4 +25,14 @@ public class ScriptFunctionsScriptModulePyWrapper extends AbstractScriptFunction
     protected void updateTagImpl(String tagPath, Object value) throws APIException {
         delegate.updateTag(tagPath, value);
     }
+
+    @Override
+    protected String getLastResultJsonImpl(String apiName, String functionName) throws APIException {
+        return delegate.getLastResultJson(apiName, functionName);
+    }
+
+    @Override
+    protected String invokeFunctionSyncJsonImpl(String apiName, String functionName, PyDictionary functionParameters) throws APIException {
+        return delegate.invokeFunctionSyncJson(apiName, functionName, functionParameters);
+    }
 }

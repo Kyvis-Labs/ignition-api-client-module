@@ -22,6 +22,8 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
     private Logger logger;
     private Function function;
     private VariableStore store;
+    private long startTime;
+    private LastResult result;
 
     public FunctionExecutor(Logger logger, Function function, VariableStore store) {
         this.logger = logger;
@@ -47,6 +49,7 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
 
         String url = function.getUrl().getValue(store);
         RequestBuilder builder = function.getApi().getRequestBuilder(url, function.getMethod());
+        function.applyTimeouts(builder);
         builder.headers(headers);
         List<net.dongliu.requests.Parameter<Object>> params = Parameter.getParameters(function.getParameters(), store);
         builder.params(params);
@@ -67,7 +70,7 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
 
         long callStartTime = System.currentTimeMillis();
 
-        RawResponse res = builder.send();
+        RawResponse res = sendWithRetry(builder);
         int statusCode = res.statusCode();
 
         if (function.isRedirectNoHeaders() && isRedirect(statusCode)) {
@@ -85,7 +88,11 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
                     method = Function.Method.GET;
                 }
 
+                // The redirect response itself is discarded - close it so its connection is released
+                // (previously each hop leaked one).
+                res.close();
                 builder = function.getApi().getRequestBuilder(location, method);
+                function.applyTimeouts(builder);
                 if (statusCode == StatusCodes.MOVED_PERMANENTLY || statusCode == StatusCodes.FOUND || statusCode == StatusCodes.SEE_OTHER) {
                     body = null;
                 } else {
@@ -95,7 +102,7 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
 
                 logger.debug(function.getApi().getName() + " redirect [method=" + method.toString() + ", url=" + location + ", body=" + body + "]");
 
-                res = builder.send();
+                res = sendWithRetry(builder);
                 statusCode = res.statusCode();
                 if (!isRedirect(statusCode)) {
                     found = true;
@@ -147,8 +154,11 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
         if (success) {
             processStartTime = System.currentTimeMillis();
             response = function.getResponseFormat().format(store, response);
+            recordResult(statusCode, contentType, response, true, null);
             function.getActions().handleResponse(store, statusCode, contentType, response);
             processEndTime = System.currentTimeMillis();
+        } else {
+            recordResult(statusCode, contentType, response, false, null);
         }
 
         long setupTime = setupEndTime - setupStartTime;
@@ -163,6 +173,77 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
         return statusCode;
     }
 
+    private void recordResult(Integer statusCode, String contentType, String body, boolean success, String error) {
+        result = new LastResult(statusCode, contentType, body, System.currentTimeMillis(),
+                System.currentTimeMillis() - startTime, success, error, false);
+        function.recordResult(result);
+    }
+
+    /**
+     * Sends the request, retrying transient failures per the function's (or API's) httpRetry
+     * settings: the configured status codes (429/502/503/504 by default, honoring Retry-After) and,
+     * optionally, network errors such as connection failures and timeouts. Without httpRetry
+     * configured this is a single send, as before.
+     */
+    private RawResponse sendWithRetry(RequestBuilder builder) {
+        HttpSettings.Retry retry = function.getEffectiveHttpRetry();
+        int attempt = 0;
+        while (true) {
+            RawResponse res;
+            try {
+                res = builder.send();
+            } catch (RuntimeException ex) {
+                if (retry == null || !retry.networkErrors() || attempt >= retry.max() || !isNetworkError(ex)) {
+                    throw ex;
+                }
+                attempt++;
+                long delay = retry.delayMs(attempt, null);
+                logger.warn(function.getApi().getName() + ": request failed (" + ex.getMessage() + "), retry " + attempt + " of " + retry.max() + " in " + delay + "ms");
+                sleep(delay, ex);
+                continue;
+            }
+
+            if (retry == null || attempt >= retry.max() || !retry.retriesStatus(res.statusCode())) {
+                return res;
+            }
+            attempt++;
+            String retryAfter = null;
+            try {
+                retryAfter = res.getHeader("Retry-After");
+            } catch (Throwable ignored) {
+                // No header.
+            }
+            long delay = retry.delayMs(attempt, retryAfter);
+            logger.warn(function.getApi().getName() + ": HTTP " + res.statusCode() + ", retry " + attempt + " of " + retry.max() + " in " + delay + "ms");
+            res.close();
+            sleep(delay, null);
+        }
+    }
+
+    private static boolean isNetworkError(RuntimeException ex) {
+        if (ex instanceof TooManyRedirectsException) {
+            return false;
+        }
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            if (t instanceof java.io.IOException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void sleep(long delayMs, RuntimeException toRethrowIfInterrupted) {
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            if (toRethrowIfInterrupted != null) {
+                throw toRethrowIfInterrupted;
+            }
+            throw new RequestsException("Interrupted while waiting to retry", ie);
+        }
+    }
+
     private static boolean isRedirect(int status) {
         return status == StatusCodes.MULTIPLE_CHOICES || status == StatusCodes.MOVED_PERMANENTLY || status == StatusCodes.FOUND || status == StatusCodes.SEE_OTHER
                 || status == StatusCodes.TEMPORARY_REDIRECT || status == StatusCodes.PERMANENT_REDIRECT;
@@ -173,6 +254,7 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
 
         try {
             long functionStartTime = System.currentTimeMillis();
+            startTime = functionStartTime;
             API api = function.getApi();
 
             function.updateStatusTag("LastExecution", new Date());
@@ -195,6 +277,12 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
                 logger.error("Error with request: " + ex.getMessage(), ex);
                 function.setStatus(Function.FunctionStatus.FAILED);
                 function.updateStatusTag("Response", ex.toString());
+                if (result == null || result.success()) {
+                    // No response at all (network error, auth failure...), or a failure after a
+                    // successful response (e.g. in an action) - record what went wrong.
+                    recordResult(result != null ? result.statusCode() : null, result != null ? result.contentType() : null,
+                            result != null ? result.body() : null, false, ex.toString());
+                }
             }
 
             function.updateStatusTag("State", Function.State.PENDING.getDisplay());
@@ -208,6 +296,12 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
         }
 
         return ret;
+    }
+
+    /** Runs on the calling thread and returns this execution's result (never null). */
+    public LastResult executeForResult() {
+        execute();
+        return result != null ? result : new LastResult(null, null, null, System.currentTimeMillis(), 0, false, "Function did not execute", false);
     }
 
     @Override
