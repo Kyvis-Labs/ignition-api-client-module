@@ -87,9 +87,12 @@ public class APIManager {
             Path path = Paths.get(gatewayContext.getSystemManager().getDataDir().toURI())
                     .getParent().resolve("webserver").resolve("ssl.pfx");
             File sslPfx = new File(path.toString());
-            keyStore.load(new FileInputStream(sslPfx), "ignition".toCharArray());
+            // Only used by APIs that opt in with useGatewayCertificate: true.
+            try (FileInputStream in = new FileInputStream(sslPfx)) {
+                keyStore.load(in, "ignition".toCharArray());
+            }
         } catch (Throwable t) {
-            logger.warn("Ignition is not set up for SSL: " + t.getMessage());
+            logger.debug("Gateway SSL keystore not available (only needed for useGatewayCertificate): " + t.getMessage());
             keyStore = null;
         }
 

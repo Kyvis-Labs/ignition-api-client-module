@@ -117,6 +117,7 @@ There are 7 top level configuration parameters that define an API:
 - [session](#apisession)
 - [httpsVerification](#httpsverification)
 - [httpsCertificates](#httpscertificates)
+- [useGatewayCertificate](#usegatewaycertificate)
 - [variables](#variables)
 - [authType](#authtype)
 - [headers](#headers)
@@ -230,6 +231,14 @@ Whether to add a certificate for trust validation
 
 ```yaml
 httpsCertificates: false
+```
+
+## useGatewayCertificate
+
+When `httpsCertificates` isn't used, the API presents no TLS client certificate. Set `useGatewayCertificate: true` to instead present the gateway's own web server certificate (`webserver/ssl.pfx`) to servers that request one. Only do this for a server you trust with the gateway's identity. Earlier versions did this automatically for every API.
+
+```yaml
+useGatewayCertificate: true
 ```
 
 ## variables

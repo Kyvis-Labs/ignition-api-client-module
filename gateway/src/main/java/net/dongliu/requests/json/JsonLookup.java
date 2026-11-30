@@ -28,7 +28,6 @@ public class JsonLookup {
      * Set json provider for using.
      *
      * @see JsonProcessor
-     * @see JacksonProcessor
      * @see GsonProcessor
      */
     public void register(JsonProcessor jsonProcessor) {
@@ -52,38 +51,6 @@ public class JsonLookup {
      */
     JsonProcessor gsonProvider() {
         return new GsonProcessor();
-    }
-
-    /**
-     * if jackson in classpath
-     */
-    boolean hasJackson() {
-        try {
-            Class.forName("com.fasterxml.jackson.databind.ObjectMapper");
-            return true;
-        } catch (ClassNotFoundException e) {
-            return false;
-        }
-    }
-
-    boolean hasFastJson() {
-        try {
-            Class.forName("com.alibaba.fastjson.JSON");
-            return true;
-        } catch (ClassNotFoundException e) {
-            return false;
-        }
-    }
-
-    /**
-     * Create Jackson Provider
-     */
-    JsonProcessor jacksonProvider() {
-        return new JacksonProcessor();
-    }
-
-    JsonProcessor fastJsonProvider() {
-        return new FastJsonProcessor();
     }
 
     /**
@@ -119,14 +86,11 @@ public class JsonLookup {
 
     @Nullable
     private JsonProcessor lookupInClasspath() {
-        if (hasJackson()) {
-            return jacksonProvider();
-        }
+        // Gson ships with Ignition. Jackson/fastjson support was removed along with the bundled
+        // (CVE-affected) jackson-databind 2.10.0 and fastjson 1.2.51 jars - nothing in the module
+        // used them.
         if (hasGson()) {
             return gsonProvider();
-        }
-        if (hasFastJson()) {
-            return fastJsonProvider();
         }
         return null;
     }

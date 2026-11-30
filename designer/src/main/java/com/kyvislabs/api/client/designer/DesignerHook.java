@@ -1,7 +1,6 @@
 package com.kyvislabs.api.client.designer;
 
 import com.inductiveautomation.ignition.client.gateway_interface.GatewayConnection;
-import com.inductiveautomation.ignition.common.rpc.proto.ProtoRpcSerializer;
 import com.inductiveautomation.ignition.common.script.ScriptManager;
 import com.inductiveautomation.ignition.common.script.hints.PropertiesFileDocProvider;
 import com.inductiveautomation.ignition.designer.model.AbstractDesignerModuleHook;
@@ -15,8 +14,10 @@ public class DesignerHook extends AbstractDesignerModuleHook {
     public void initializeScriptManager(ScriptManager manager) {
         super.initializeScriptManager(manager);
 
+        // Must be the same serializer the gateway registers for this interface - DEFAULT_INSTANCE
+        // can't encode invokeFunction's PyDictionary argument.
         APIsInterface rpc = GatewayConnection.getRpcInterface(
-                ProtoRpcSerializer.DEFAULT_INSTANCE,
+                ClientAPIsScriptModule.SERIALIZER,
                 "com.kyvislabs.api.client",
                 APIsInterface.class
         );
