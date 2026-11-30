@@ -105,7 +105,6 @@ export interface OAuth2Status {
   requiresAuthCode: boolean;
   requiresCaptcha: boolean;
   requiresTwoFactor: boolean;
-  authorizationUrl: string | null;
   redirectUrl: string | null;
 }
 

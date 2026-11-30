@@ -11,14 +11,19 @@ import java.util.Map;
 public class AuthType implements YamlParser, AuthTypeInterface {
     private API api;
     private AbstractAuthType authType;
-    // Guards authenticate() below. FunctionExecutor calls authenticate() from independent scheduled
-    // threads (one per function), and neither this class nor OAuth2/TokenAuth's own authenticate()
-    // implementations were synchronized - two functions detecting "not authenticated" at once could
-    // both kick off a token/code exchange concurrently. For an authorization-code grant the code is
-    // single-use, so the loser's exchange fails and its needsAuth() cleanup could wipe out the
-    // winner's just-obtained token. Serializing here, plus re-checking isAuthenticated() once the
-    // lock is held, means only one thread actually performs the exchange.
+    // Guards authenticate()/reauthenticate() below. FunctionExecutor calls these from independent
+    // scheduled threads (one per function). Two functions detecting "not authenticated" at once must
+    // not both run a token/code exchange: for an authorization-code grant the code is single-use, so
+    // the loser's exchange fails and its failure handling could wipe out the winner's new token.
     private final Object authLock = new Object();
+    // Incremented after every successful authentication. A caller records the generation before
+    // sending a request; if that request is rejected with 401, reauthenticate() compares it to the
+    // current generation to tell "my credentials were rejected" (same generation - invalidate and log
+    // in again) apart from "someone already logged in again since I sent it" (newer generation - just
+    // retry with the new credentials). Comparing generations rather than calling isAuthenticated()
+    // matters: after a 401, isAuthenticated() can still say true (a revoked token that hasn't reached
+    // its local expiry, a timed-out server session), which used to make the 401 recovery a no-op.
+    private long generation = 0;
 
     public AuthType(API api) {
         this.api = api;
@@ -57,18 +62,51 @@ public class AuthType implements YamlParser, AuthTypeInterface {
         return authType.isAuthorized();
     }
 
+    /**
+     * @return the current authentication generation - record this before sending a request and pass
+     * it to {@link #reauthenticate(VariableStore, long)} if the request comes back 401.
+     */
+    public long getGeneration() {
+        synchronized (authLock) {
+            return generation;
+        }
+    }
+
+    /**
+     * Authenticates if (and only if) not already authenticated. Safe to call concurrently: callers
+     * that were waiting on the lock while another thread authenticated return without a second
+     * exchange.
+     */
     @Override
     public void authenticate(VariableStore store) throws APIException {
         synchronized (authLock) {
-            // Another thread may have already completed authentication while we were waiting for
-            // the lock - skip a redundant (and, for authorization-code grants, actively harmful)
-            // second exchange. Still lets a forced re-authentication after a 401 through in the
-            // common case, since a token that just got refreshed by a concurrent 401 handler will
-            // also satisfy this check and correctly make the second caller's retry a no-op.
             if (authType.isAuthenticated()) {
                 return;
             }
             authType.authenticate(store);
+            generation++;
+        }
+    }
+
+    /**
+     * Recovers from a 401 for a request that was sent using credentials of generation
+     * {@code generationUsed}.
+     *
+     * @return true if the request should be retried.
+     */
+    public boolean reauthenticate(VariableStore store, long generationUsed) throws APIException {
+        synchronized (authLock) {
+            if (generation != generationUsed) {
+                // Someone else already re-authenticated after this request was sent - retry with
+                // the new credentials instead of throwing them away again.
+                return true;
+            }
+            if (!authType.invalidate()) {
+                return false;
+            }
+            authType.authenticate(store);
+            generation++;
+            return true;
         }
     }
 }

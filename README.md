@@ -377,7 +377,10 @@ ___
 An array of token names to look for in the response. All of these tokens are stored as variables to use throughout the API.
 ___
 **expiresIn** integer *(optional)*
-The time in milliseconds before the token will expire.
+The time in seconds before the token will expire. If omitted, the token is kept until the API rejects a request with a 401, at which point the module logs in again and retries.
+___
+**refreshMargin** integer *(optional)*
+How many seconds before `expiresIn` elapses to log in again, so a request isn't sent with a token that expires mid-flight. Capped at half of `expiresIn`. Defaults to 60.
 
 ## token
 
@@ -453,8 +456,8 @@ Additionally, OAuth2 adds the following read-only variables for reference:
 **authUrl** string *(required)* *([value string](#value-string))*
 The authorization URL for your API to obtain the authorization code.
 ___
-**scope** string *(required)*
-The scope for the API. Sent in the authorization URL. See your API for more details.
+**scope** string *(required, except for the client credentials grant)*
+The scope for the API. Sent in the authorization URL and with token requests (including client credentials, when set). See your API for more details.
 ___
 **accessTokenUrl** string *(required)* *([value string](#value-string))*
 The access token URL for your API to obtain the access token.
@@ -518,6 +521,20 @@ If using an additional BEARER token, specify the client secret to use. Leave emp
 ___
 **bearerGrantType** string *(optional)*
 If using an additional BEARER token, specify the grant type.
+___
+**refreshMargin** integer *(optional)*
+How many seconds before the access token expires to refresh it, so a request isn't sent with a token that expires mid-flight. Defaults to 60.
+___
+**defaultExpiresIn** integer *(optional)*
+Token lifetime in seconds to assume when the token response has no `expires_in`. Defaults to 3600. If the API rejects the token sooner (401), the module refreshes it and retries automatically.
+___
+**authParameters** map *(optional)*
+Extra query parameters added to the authorization URL (authorization code grant without PKCE). Defaults to `access_type: offline` and `prompt: consent`, which Google requires to issue a refresh token; setting this replaces those defaults.
+
+```yaml
+authParameters:
+  audience: https://api.example.com
+```
 
 ## headers
 

@@ -88,6 +88,35 @@ const APIOAuth2Drawer = ({ open, onClose, apiName }: APIOAuth2DrawerProps) => {
     }
   };
 
+  // Starts a new authorization attempt on the gateway (fresh single-use state, and PKCE verifier if
+  // configured) and opens the provider's authorization page. The window is opened synchronously in
+  // the click handler so popup blockers allow it, then pointed at the URL once the gateway returns it.
+  const openAuthorization = async () => {
+    if (!apiName) return;
+    const popup = window.open('', '_blank');
+    try {
+      const response = await fetch(`${OAUTH2_BASE(apiName)}/authorize-url`, {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrfToken },
+      });
+      if (!response.ok) {
+        popup?.close();
+        notifyError('Failed to start authorization', true);
+        return;
+      }
+      const data: { authorizationUrl: string } = await response.json();
+      if (popup) {
+        popup.opener = null;
+        popup.location.href = data.authorizationUrl;
+      } else {
+        window.open(data.authorizationUrl, '_blank', 'noopener');
+      }
+    } catch (e) {
+      popup?.close();
+      notifyError('Failed to start authorization. View logs for more details.', true);
+    }
+  };
+
   const submitCode = async (path: string, code: string, successMessage: string) => {
     if (!apiName) return;
     try {
@@ -100,7 +129,7 @@ const APIOAuth2Drawer = ({ open, onClose, apiName }: APIOAuth2DrawerProps) => {
         notifySuccess(successMessage, true);
         onClose();
       } else {
-        notifyError('Failed to save code', true);
+        notifyError('Failed to save code. View logs for more details.', true);
       }
     } catch (e) {
       notifyError('Failed to save code. View logs for more details.', true);
@@ -146,11 +175,9 @@ const APIOAuth2Drawer = ({ open, onClose, apiName }: APIOAuth2DrawerProps) => {
               <Card title={'AUTHORIZE'} className={acDrawerCard}>
                 <div className={acStack}>
                   <p>Redirect URL: {status.redirectUrl}</p>
-                  {status.authorizationUrl && (
-                    <a href={status.authorizationUrl} target="_blank" rel="noreferrer">
-                      Authorize
-                    </a>
-                  )}
+                  <Button colorClass={ButtonColorClasses.PRIMARY} onClick={openAuthorization}>
+                    Authorize
+                  </Button>
                 </div>
               </Card>
             )}
@@ -180,11 +207,9 @@ const APIOAuth2Drawer = ({ open, onClose, apiName }: APIOAuth2DrawerProps) => {
             {status.requiresAuthCode && (
               <Card title={'AUTHORIZATION CODE'} className={acDrawerCard}>
                 <div className={acStack}>
-                  {status.authorizationUrl && (
-                    <a href={status.authorizationUrl} target="_blank" rel="noreferrer">
-                      Open authorization page
-                    </a>
-                  )}
+                  <Button colorClass={ButtonColorClasses.SECONDARY} onClick={openAuthorization}>
+                    Open authorization page
+                  </Button>
                   <TextInput value={authCode} onChange={(e) => setAuthCode(e.target.value)} placeholder={'Authorization code'} />
                   <Button colorClass={ButtonColorClasses.PRIMARY} onClick={() => submitCode('auth-code', authCode, 'Authorization code saved')}>
                     Submit
