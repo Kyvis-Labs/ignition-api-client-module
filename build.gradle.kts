@@ -11,10 +11,10 @@ import java.util.Date
 import java.text.SimpleDateFormat
 
 plugins {
-    id("io.ia.sdk.modl") version("0.3.0")
+    id("io.ia.sdk.modl") version("0.5.0")
 }
 
-val sdk_version by extra("8.3.0")
+extra.set("sdk_version", "2027.2.0-beta2")
 
 allprojects {
     version = "2.0.0"
@@ -47,7 +47,7 @@ ignitionModule {
      * the course of a major Ignition (7.9, 8.0, etc) version, except for when the Ignition Platform adds/changes APIs
      * used by the module.
      */
-    requiredIgnitionVersion.set("8.3.0")
+    requiredIgnitionVersion.set("2027.2.0-beta2")
     /*
      *  This is a map of String: String, where the 'key' represents the fully qualified path to the project
      *  (using gradle path syntax), and the value is the shorthand Scope string.

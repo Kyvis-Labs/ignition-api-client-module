@@ -6,6 +6,11 @@ pluginManagement {
     }
 }
 
+plugins {
+    // Downloads the Java 25 toolchain the Ignition 2027 SDK requires when it isn't installed locally.
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
 rootProject.name = "api-client"
 
 dependencyResolutionManagement {

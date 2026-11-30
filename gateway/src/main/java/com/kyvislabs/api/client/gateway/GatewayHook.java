@@ -6,7 +6,6 @@ import com.inductiveautomation.ignition.common.licensing.LicenseState;
 import com.inductiveautomation.ignition.common.rpc.proto.ProtoRpcSerializer;
 import com.inductiveautomation.ignition.common.script.ScriptManager;
 import com.inductiveautomation.ignition.common.script.hints.PropertiesFileDocProvider;
-import com.inductiveautomation.ignition.gateway.config.migration.IdbMigrationStrategy;
 import com.inductiveautomation.ignition.gateway.dataroutes.RouteGroup;
 import com.inductiveautomation.ignition.gateway.model.AbstractGatewayModuleHook;
 import com.inductiveautomation.ignition.gateway.model.GatewayContext;
@@ -15,13 +14,11 @@ import com.inductiveautomation.ignition.gateway.web.systemjs.SystemJsModule;
 import com.kyvislabs.api.client.common.scripting.ClientAPIsScriptModule;
 import com.kyvislabs.api.client.common.scripting.ScriptFunctionsScriptModulePyWrapper;
 import com.kyvislabs.api.client.gateway.managers.APIManager;
-import com.kyvislabs.api.client.gateway.records.APIMigrationStrategy;
 import com.kyvislabs.api.client.gateway.records.ResourceTypes;
 import com.kyvislabs.api.client.gateway.scripting.ScriptFunctionsScriptModule;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.List;
 import java.util.Optional;
 
 public class GatewayHook extends AbstractGatewayModuleHook {
@@ -110,11 +107,6 @@ public class GatewayHook extends AbstractGatewayModuleHook {
     @Override
     public Optional<String> getMountPathAlias() {
         return Optional.of("api-client");
-    }
-
-    @Override
-    public List<IdbMigrationStrategy> getRecordMigrationStrategies() {
-        return List.of(new APIMigrationStrategy());
     }
 
     @Override

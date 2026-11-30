@@ -2,11 +2,11 @@ import com.github.gradle.node.yarn.task.YarnTask
 
 plugins {
     `java-library`
-    id("com.github.node-gradle.node") version "7.0.2"
+    id("com.github.node-gradle.node") version "7.1.0"
 }
 
 java {
-    toolchain { languageVersion.set(JavaLanguageVersion.of(17)) }
+    toolchain { languageVersion.set(JavaLanguageVersion.of(25)) }
 }
 
 node {

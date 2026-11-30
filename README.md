@@ -21,7 +21,7 @@ Getting Started
 ---------------
 
 1. Download the latest version module (.modl) from [releases](https://github.com/Kyvis-Labs/ignition-api-client-module/releases)
-2. Install the module into Ignition 8.1+
+2. Install the module into Ignition 2027.2 (this branch; builds from `main` target Ignition 8.3). Configurations from Ignition 8.1 must be upgraded through 8.3 first.
 3. Log into the Ignition Gateway configuration page
 4. Click on `API > APIs` from the menu
 5. Add a new API configuration. Provide the API a name and build its configuration with the builder tabs (General, Variables, Authentication, Functions, Webhooks), or paste YAML into the YAML tab. Both edit the same YAML: the builder keeps your comments and any settings it doesn't show, and flags common mistakes (missing URLs, calls to functions that don't exist, incomplete OAuth2 settings) before you save. Example YAML configurations are found [on GitHub](https://github.com/Kyvis-Labs/API-YAML).
