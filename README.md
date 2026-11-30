@@ -689,10 +689,15 @@ There are 2 ways to create up a webhook: created from a function response or ind
 ### Parameters
 
 **checkOnStart** boolean *(optional)*
-Determines whether to create the webhook on start up. When set to true, you must provide a webhook key. Defaults to false.
+Determines whether to create the webhook on start up. When set to true, you must provide a webhook key or set `generateKey: true`. Defaults to false.
 ___
 **key** string *(optional)* *([value string](#value-string))*
-The webhook human-readable identifier or key.
+The webhook key. The key is the last part of the callback URL (`/system/webhook/<api>/<webhook>/<key>`) and is the only thing that stops someone else from posting to it, so it should be long and random - not a name or device id. Consider `generateKey` instead.
+___
+**generateKey** boolean *(optional)*
+Lets the module create the webhook key: a random 256-bit value generated once, stored encrypted with the API's other credentials (and synced to a redundant backup), and reused across restarts. Use instead of `key`, not with it. The key is also available as the variable `{{var::webhook-<webhookName>-key}}`, e.g. for a [webhook action](#actionwebhook)'s `key`. Defaults to false.
+
+Switching an existing webhook from `key` to `generateKey` changes its callback URL: the new URL is registered with your API on the next start, but the old key is still known and still checked, so remove it by writing `true` to its `.../Remove` tag.
 ___
 **id** string *(optional)* *([value string](#value-string))*
 The webhook unique identifier. Used in the callback URL. Leave empty if you provide the id from the add function.

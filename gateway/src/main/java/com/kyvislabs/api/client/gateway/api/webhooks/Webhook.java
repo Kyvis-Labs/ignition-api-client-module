@@ -8,6 +8,8 @@ import com.kyvislabs.api.client.gateway.api.functions.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
@@ -25,6 +27,7 @@ public class Webhook {
     private ValueString defaultId;
     private Integer defaultTTL;
     private boolean checkOnStart;
+    private boolean generateKey;
     private Function check;
     private Function add;
     private Function remove;
@@ -79,14 +82,22 @@ public class Webhook {
             }
 
             checkOnStart = Boolean.valueOf(yamlMap.getOrDefault("checkOnStart", "false").toString());
+            generateKey = Boolean.valueOf(yamlMap.getOrDefault("generateKey", "false").toString());
+            if (generateKey && yamlMap.containsKey("key")) {
+                throw new APIException("Use either key or generateKey, not both");
+            }
             defaultKey = ValueString.parseValueString(api, yamlMap, "key");
             defaultId = ValueString.parseValueString(api, yamlMap, "id");
 
             Object ttl = yamlMap.getOrDefault("ttl", null);
             this.defaultTTL = ttl == null ? null : Integer.valueOf(ttl.toString());
 
-            if (checkOnStart && defaultKey == null) {
-                throw new APIException("Missing webhook key");
+            if (checkOnStart && defaultKey == null && !generateKey) {
+                throw new APIException("Missing webhook key (set key, or generateKey: true)");
+            }
+
+            if (generateKey) {
+                ensureGeneratedKey();
             }
 
             String tagPrefix = "Webhooks/" + getName();
@@ -138,7 +149,7 @@ public class Webhook {
             // string, so its resolved value isn't necessarily constant across reloads (e.g. if it
             // references a variable that changed); comparing by size would skip creating the current
             // key if some other (now-stale) key happened to already be present.
-            String key = getDefaultKey().getValue();
+            String key = resolveDefaultKey();
             if (!getWebhookKeys().containsKey(key)) {
                 addWebhookKey(key, getDefaultId() == null ? null : getDefaultId().getValue(), getDefaultTTL());
             }
@@ -147,6 +158,50 @@ public class Webhook {
                 webhookKeyObj.execute();
             }
         }
+    }
+
+    /**
+     * Name of the API variable holding this webhook's module-generated key (generateKey: true) - also
+     * usable from YAML as {{var::webhook-<name>-key}}, e.g. in a webhook action's key.
+     */
+    public String getGeneratedKeyVariable() {
+        return "webhook-" + getName() + "-key";
+    }
+
+    /**
+     * generateKey: the module creates a random 256-bit key once and keeps it as a hidden, not-required
+     * (runtime-state) variable, so it lives in the API's credentials resource: encrypted, synced to a
+     * redundant backup, and stable across reloads/restarts. The key is the secret part of the webhook
+     * URL, so users never have to pick a (possibly guessable) one in YAML.
+     */
+    private void ensureGeneratedKey() {
+        String variable = getGeneratedKeyVariable();
+        String existing = null;
+        try {
+            existing = api.getVariables().getVariable(variable);
+        } catch (APIException notDeclaredYet) {
+            // First time - generated below.
+        }
+        if (existing != null && !existing.isEmpty()) {
+            // Declare metadata only (a null value never overwrites).
+            api.getVariables().setVariable(variable, false, true, true);
+            return;
+        }
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        String key = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        api.getVariables().setVariable(variable, false, true, true, key);
+        // This runs at config-parse time, inside the reload - persist off-thread (no API reload results,
+        // since runtime-state variables go to the credentials resource).
+        api.getVariables().persistLater();
+        logger.info("Generated a new webhook key");
+    }
+
+    private String resolveDefaultKey() throws APIException {
+        if (generateKey) {
+            return api.getVariables().getVariable(getGeneratedKeyVariable());
+        }
+        return getDefaultKey().getValue();
     }
 
     private WebhookKey addWebhookKey(String key, String id, Integer ttl) {

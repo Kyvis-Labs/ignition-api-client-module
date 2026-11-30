@@ -246,6 +246,15 @@ public class Variables implements YamlParser, VariableStore {
         }
     }
 
+    /**
+     * Persists pending changes soon, on another thread. For config-parse-time code (which runs inside
+     * the resource-change callback that's reloading the API) that needs to persist a value it just
+     * generated: persisting synchronously there would block on the same notification machinery.
+     */
+    public void persistLater() {
+        api.getGatewayContext().getExecutionManager().executeOnce(this::persistIfNotBatching);
+    }
+
     private void persistIfNotBatching() {
         synchronized (batchLock) {
             if (batchDepth == 0) {
