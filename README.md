@@ -118,6 +118,8 @@ There are 7 top level configuration parameters that define an API:
 - [httpsVerification](#httpsverification)
 - [httpsCertificates](#httpscertificates)
 - [useGatewayCertificate](#usegatewaycertificate)
+- [timeouts](#timeouts)
+- [httpRetry](#httpretry)
 - [variables](#variables)
 - [authType](#authtype)
 - [headers](#headers)
@@ -239,6 +241,58 @@ When `httpsCertificates` isn't used, the API presents no TLS client certificate.
 
 ```yaml
 useGatewayCertificate: true
+```
+
+## timeouts
+
+HTTP timeouts, in milliseconds, for every request this API makes (including authentication token requests). A function can override them with its own `timeouts`.
+
+### Parameters
+
+**connect** integer *(optional)*
+Time allowed to establish the connection. Default value is *3000*.
+___
+**read** integer *(optional)*
+Time allowed to wait for data once connected. Default value is *5000*. Raise this for slow endpoints.
+
+### Example
+
+```yaml
+timeouts:
+  connect: 5000
+  read: 30000
+```
+
+## httpRetry
+
+Automatically retries a request that fails transiently - by default HTTP 429, 502, 503 and 504, plus network errors such as connection failures and timeouts - with exponential backoff. A `Retry-After` header from the server is honored (capped at `maxBackoff`). Applies to every function in the API unless the function sets its own `httpRetry`. Off when not configured.
+
+Retries happen on the thread running the function, so keep `max` and `maxBackoff` modest for functions on short schedules. Only retry requests that are safe to send twice (e.g. avoid retrying a non-idempotent POST on network errors).
+
+### Parameters
+
+**max** integer *(optional)*
+Retries after the first attempt. Default value is *3*.
+___
+**statusCodes** list of integers *(optional)*
+HTTP status codes to retry. Default value is *[429, 502, 503, 504]*.
+___
+**networkErrors** boolean *(optional)*
+Also retry connection failures and timeouts. Default value is *true*.
+___
+**backoff** integer *(optional)*
+First delay in milliseconds; doubled (with jitter) for each further retry. Default value is *1000*.
+___
+**maxBackoff** integer *(optional)*
+Longest single delay in milliseconds. Default value is *30000*.
+
+### Example
+
+```yaml
+httpRetry:
+  max: 3
+  statusCodes: [429, 503]
+  backoff: 2000
 ```
 
 ## variables
@@ -745,6 +799,18 @@ Determines whether to follow the redirect if provided by the endpoint. If true, 
 ___
 **allowedErrorCodes** list of [httpCode](#httpcode) *(optional)*
 An array of allowed error codes that won't fail the function. This is important if you expect an error in certain cases. Mainly used for status indication.
+___
+**timeouts** [timeouts](#timeouts) *(optional)*
+Overrides the API's timeouts for this function.
+___
+**httpRetry** [httpRetry](#httpretry) *(optional)*
+Overrides the API's httpRetry for this function.
+___
+**cacheResult** boolean *(optional)*
+The most recent result of every function is available to scripts through `system.api.getLastResult` (see [Scripting](#scripting)). Set this to true to also save it to disk on the gateway, so it survives a restart. Default value is *false*.
+___
+**cacheMaxBytes** integer *(optional)*
+Largest response body kept as the last result; a larger body is dropped (the result is marked `truncated`). Default value is *1048576* (1 MB).
 
 ## body<span id="httpbody"><span>
 
@@ -940,9 +1006,10 @@ actions:
 **type** string *(required)*
 The type of tag action to use. Possible values are:
 
- - jsonWrite - Writes individual values of the JSON response. Requires JSON response data.
- - jsonExpand - Writes the entire JSON response to tags. Requires JSON response data.
+ - jsonWrite - Writes the parts of the JSON response mapped to UDTs (see `udts`). Requires JSON response data.
+ - jsonExpand - Expands the entire JSON response into a tree of tags. Requires JSON response data.
  - text - Writes the entire response, as a string, to a tag.
+ - document - Writes the entire response to a Document tag, so it can be bound directly in Perspective (e.g. a tag binding on a table's `data`). JSON responses keep their structure; anything else is stored as a string.
  - switch - Writes to different tags based on a switch statement.
 ___
 **path** string *(optional)* *([value string](#value-string))*
@@ -961,7 +1028,38 @@ ___
 Allows you to define the switch cases. Only used if the type is switch.
 ___
 **rename** list of [rename](#rename) *(optional)*
-Allows you to define the switch cases. Only used if the type is switch.
+Allows you to rename tags created from the response (e.g. use a human-readable name instead of an id).
+___
+**tagName** string *(optional)*
+Name of the tag written by the `text` and `document` types, inside `path`. Default value is *Value*.
+___
+**arrays** string *(optional)*
+jsonExpand only. How JSON arrays become tags. Possible values are:
+
+ - expand - One numbered folder/tag per element.
+ - document - Each array is written to a single Document tag.
+
+Default value is *expand*.
+___
+**nulls** string *(optional)*
+jsonExpand only. What to do with JSON `null` values. `skip` leaves the tag's previous value in place; `write` sets an existing tag to null. Default value is *skip*.
+___
+**numbers** string *(optional)*
+jsonExpand only. `auto` creates each tag with the type of the first value it receives (so a value of `0` creates an integer tag); `double` writes every number as a Float8. Default value is *auto*.
+___
+**prune** boolean *(optional)*
+jsonExpand only. Removes tags for keys or array elements that were in the previous response but not in this one. Tracked in memory, so the first execution after a restart prunes nothing. Tags inside UDT instances are never pruned. Default value is *false*.
+
+### Document Example
+
+```yaml
+actions:
+  - action: tag
+    path: Weather
+    type: document
+    tagName: Forecast
+    filter: "{{jsonPath::$.forecast}}"
+```
 
 ## script
 
@@ -1328,6 +1426,47 @@ Automatically resets the tag's value back to false. Used for boolean tags where 
 ___
 **variables** list of [variable](#actionvariable) *(required)*
 The list of variables you want to store on the handler. You can use these variables in the function with the store called *handler*: `$handler.id$`
+
+# Scripting<span id="scripting"><span>
+
+The module adds `system.api` to gateway, Perspective, Vision Client and Designer scripting.
+
+**system.api.invokeFunction(apiName, functionName, functionParameters)**
+Starts a function in the background and returns immediately. `functionParameters` is a dictionary available to the function as `{{var::handler.name}}`.
+
+**system.api.invokeFunctionSync(apiName, functionName, functionParameters)**
+Runs a function, waits for it to finish (including its actions), and returns the result dictionary described below. Use this when the caller needs the response or needs to know whether it failed.
+
+**system.api.getLastResult(apiName, functionName)**
+Returns the result dictionary of the function's most recent execution, or `None` if it hasn't run yet (functions with `cacheResult: true` keep it across restarts).
+
+**system.api.updateTag(tagPath, value)**
+Writes a value to a tag in the `API` tag provider.
+
+The result dictionary contains:
+
+ - statusCode - HTTP status code, or None if no response was received
+ - contentType - response Content-Type
+ - body - response body (after `responseFormat`), or None if larger than `cacheMaxBytes`
+ - json - the body parsed as JSON (dictionaries and lists), or None if it isn't JSON
+ - timestamp - when the execution finished
+ - durationMs - how long it took
+ - success - whether the call succeeded (2xx or an allowed error code, and no error)
+ - error - the error message if it failed without a usable response
+ - truncated - whether the body was dropped for exceeding `cacheMaxBytes`
+
+### Perspective
+
+To show API data in Perspective, either:
+
+ - write it to a Document tag with a `tag` action of type `document` and use a normal tag binding, or
+ - use a script transform/binding that returns `system.api.getLastResult("MyAPI", "getForecast")["json"]`.
+
+```python
+result = system.api.invokeFunctionSync("MyAPI", "setSetpoint", {"value": 72})
+if not result["success"]:
+    system.perspective.print("Setpoint failed: %s %s" % (result["statusCode"], result["error"]))
+```
 
 # Value String
 

@@ -10,6 +10,7 @@ import com.inductiveautomation.ignition.gateway.secrets.Plaintext;
 import com.inductiveautomation.ignition.gateway.secrets.Secret;
 import com.inductiveautomation.ignition.gateway.tags.managed.WriteHandler;
 import com.kyvislabs.api.client.gateway.api.functions.Function;
+import com.kyvislabs.api.client.gateway.api.functions.HttpSettings;
 import com.kyvislabs.api.client.gateway.managers.APIManager;
 import com.kyvislabs.api.client.gateway.managers.CertificateManager;
 import com.kyvislabs.api.client.gateway.managers.TagManager;
@@ -38,6 +39,8 @@ public class API implements WriteHandler {
     private Headers headers;
     private Session session;
     private boolean httpsVerification, httpsCertificates, useGatewayCertificate;
+    private HttpSettings.Timeouts timeouts;
+    private HttpSettings.Retry httpRetry;
     private KeyStore keyStore;
     private String certificate, privateKey;
     private Webhooks webhooks;
@@ -120,6 +123,8 @@ public class API implements WriteHandler {
                 }
 
                 httpsVerification = Boolean.valueOf(yamlMap.getOrDefault("httpsVerification", "true").toString());
+                timeouts = HttpSettings.parseTimeouts(yamlMap);
+                httpRetry = HttpSettings.parseRetry(yamlMap);
                 httpsCertificates = Boolean.valueOf(yamlMap.getOrDefault("httpsCertificates", "false").toString());
                 // Opt-in only: presenting the gateway's own web server certificate as a TLS client
                 // certificate hands the gateway's identity to whatever third party asks for one.
@@ -292,6 +297,14 @@ public class API implements WriteHandler {
         return keyStore;
     }
 
+    public synchronized HttpSettings.Timeouts getTimeouts() {
+        return timeouts;
+    }
+
+    public synchronized HttpSettings.Retry getHttpRetry() {
+        return httpRetry;
+    }
+
     public synchronized Webhooks getWebhooks() {
         return webhooks;
     }
@@ -333,6 +346,13 @@ public class API implements WriteHandler {
 
         if (!isHttpsVerification()) {
             builder.verify(false);
+        }
+
+        // API-wide timeouts (also used by the auth flows' token requests); a function can override
+        // them via Function.applyTimeouts().
+        HttpSettings.Timeouts apiTimeouts = getTimeouts();
+        if (apiTimeouts != null) {
+            apiTimeouts.apply(builder);
         }
 
         if (isHttpsCertificates() && getKeyStore() != null) {

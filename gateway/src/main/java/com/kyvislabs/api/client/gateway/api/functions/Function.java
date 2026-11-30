@@ -33,6 +33,13 @@ public class Function implements VariableStore {
     private List<Integer> allowedErrorCodes;
     private Map<String, Object> localVariables;
     private FunctionStatus status;
+    private HttpSettings.Timeouts timeouts;
+    private HttpSettings.Retry httpRetry;
+    // Most recent execution result, readable via system.api.getLastResult(). Always kept in memory;
+    // also written to disk when the function sets cacheResult: true, so it survives a restart.
+    private volatile LastResult lastResult;
+    private boolean cacheResult;
+    private int cacheMaxBytes;
 
     public Function(API api, String name) {
         this(api, name, null);
@@ -86,6 +93,10 @@ public class Function implements VariableStore {
             }
 
             redirectNoHeaders = (boolean) yamlMap.getOrDefault("redirectNoHeaders", false);
+            timeouts = HttpSettings.parseTimeouts(yamlMap);
+            httpRetry = HttpSettings.parseRetry(yamlMap);
+            cacheResult = Boolean.parseBoolean(yamlMap.getOrDefault("cacheResult", "false").toString());
+            cacheMaxBytes = Integer.parseInt(yamlMap.getOrDefault("cacheMaxBytes", String.valueOf(LastResult.DEFAULT_MAX_BYTES)).toString());
 
             if (yamlMap.containsKey("allowedErrorCodes")) {
                 List codesList = (List) yamlMap.get("allowedErrorCodes");
@@ -189,6 +200,52 @@ public class Function implements VariableStore {
         return redirectNoHeaders;
     }
 
+    /** Function-level timeouts on top of the API-level ones already set by API.getRequestBuilder(). */
+    public void applyTimeouts(net.dongliu.requests.RequestBuilder builder) {
+        HttpSettings.Timeouts own = timeouts;
+        if (own != null) {
+            own.apply(builder);
+        }
+    }
+
+    /** This function's httpRetry, else the API's, else null (no automatic retry). */
+    public HttpSettings.Retry getEffectiveHttpRetry() {
+        HttpSettings.Retry own = httpRetry;
+        return own != null ? own : api.getHttpRetry();
+    }
+
+    /** Key identifying this function's cached result on disk (unique within the API). */
+    public String getCacheKey() {
+        return getLoggerName();
+    }
+
+    public void recordResult(LastResult result) {
+        LastResult stored = result.truncatedTo(cacheMaxBytes);
+        lastResult = stored;
+        if (cacheResult) {
+            try {
+                ResultStore.write(api.getGatewayContext().getSystemManager().getDataDir(), api.getName(), getCacheKey(), stored);
+            } catch (Throwable t) {
+                logger.warn("Error persisting last result", t);
+            }
+        }
+    }
+
+    public LastResult getLastResult() {
+        LastResult result = lastResult;
+        if (result == null && cacheResult) {
+            try {
+                result = ResultStore.read(api.getGatewayContext().getSystemManager().getDataDir(), api.getName(), getCacheKey());
+                if (result != null) {
+                    lastResult = result;
+                }
+            } catch (Throwable t) {
+                logger.warn("Error reading persisted last result", t);
+            }
+        }
+        return result;
+    }
+
     public synchronized List<Integer> getAllowedErrorCodes() {
         return allowedErrorCodes;
     }
@@ -273,6 +330,11 @@ public class Function implements VariableStore {
 
     public Integer callBlocking(VariableStore store) {
         return (new FunctionExecutor(logger, this, store)).call();
+    }
+
+    /** Runs the function on the calling thread and returns this execution's result. */
+    public LastResult callForResult(VariableStore store) {
+        return (new FunctionExecutor(logger, this, store)).executeForResult();
     }
 
     public void executeBlocking(VariableStore store) {

@@ -30,4 +30,14 @@ public class ClientAPIsScriptModule extends AbstractScriptFunctionsScriptModule 
     protected void updateTagImpl(String tagPath, Object value) throws APIException {
         rpc.updateTag(tagPath, value);
     }
+
+    @Override
+    protected String getLastResultJsonImpl(String apiName, String functionName) throws APIException {
+        return rpc.getLastResultJson(apiName, functionName);
+    }
+
+    @Override
+    protected String invokeFunctionSyncJsonImpl(String apiName, String functionName, PyDictionary functionParameters) throws APIException {
+        return rpc.invokeFunctionSyncJson(apiName, functionName, functionParameters);
+    }
 }
