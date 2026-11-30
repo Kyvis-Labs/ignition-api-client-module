@@ -158,6 +158,17 @@ public class APIManager {
             logger.error("Error shutting down tag manager", ex);
         }
 
+        // Unregister the servlets added in startup(). Without this, restarting or upgrading the module
+        // without restarting the gateway left the old classloader's servlets mounted (or collided on
+        // re-registration).
+        for (String servletPath : new String[]{OAuth2.AUTH_TYPE, Webhook.SERVLET_PATH, StoreFileAction.SERVLET_PATH}) {
+            try {
+                gatewayContext.getWebResourceManager().removeServlet(servletPath);
+            } catch (Throwable ex) {
+                logger.warn("Error removing servlet '" + servletPath + "'", ex);
+            }
+        }
+
         apiConfigurations.clear();
     }
 

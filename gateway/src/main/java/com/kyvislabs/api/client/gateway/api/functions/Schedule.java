@@ -29,6 +29,9 @@ public class Schedule implements TagChangeListener {
     private FunctionExecutor executor;
     private ScheduledFuture scheduledFuture;
     private Scheduler cronScheduler;
+    private Function function;
+    private TagPath subscribedTagPath;
+    private volatile boolean shutdown = false;
 
     public Schedule() {
         this.type = ScheduleType.MANUAL;
@@ -83,6 +86,8 @@ public class Schedule implements TagChangeListener {
 
     public void schedule(Logger logger, Function function) {
         this.logger = logger;
+        this.function = function;
+        this.shutdown = false;
 
         executor = new FunctionExecutor(logger, function, null);
         if (getType().equals(ScheduleType.TIMER)) {
@@ -98,6 +103,7 @@ public class Schedule implements TagChangeListener {
             cronScheduler.start();
         } else if (getType().equals(ScheduleType.TAG)) {
             TagPath tagPath = TagPathParser.parseSafe(getTagPath());
+            subscribedTagPath = tagPath;
             function.getApi().getGatewayContext().getTagManager().subscribeAsync(tagPath, this);
         }
     }
@@ -161,13 +167,32 @@ public class Schedule implements TagChangeListener {
             getScheduledFuture().cancel(false);
         }
 
-        if (getCronScheduler() != null) {
+        if (getCronScheduler() != null && getCronScheduler().isStarted()) {
             getCronScheduler().stop();
+        }
+
+        shutdown = true;
+
+        // Tag-triggered schedules were never unsubscribed, so every reload/disable left the old
+        // Function subscribed and still firing, with duplicates accumulating on each reload.
+        TagPath tagPath = subscribedTagPath;
+        if (tagPath != null && function != null) {
+            subscribedTagPath = null;
+            try {
+                function.getApi().getGatewayContext().getTagManager().unsubscribeAsync(tagPath, this);
+            } catch (Throwable t) {
+                if (logger != null) {
+                    logger.warn("Error unsubscribing tag trigger '" + tagPath + "'", t);
+                }
+            }
         }
     }
 
     @Override
     public void tagChanged(TagChangeEvent tagChangeEvent) throws InvalidListenerException {
+        if (shutdown) {
+            return;
+        }
         try {
             Object tagValue = tagChangeEvent.getValue().getValue();
 
@@ -187,8 +212,14 @@ public class Schedule implements TagChangeListener {
                 proceed = TypeUtilities.toDouble(getValue()) >= TypeUtilities.toDouble(tagValue);
             }
 
-            if (proceed) {
-                executor.run();
+            if (proceed && !shutdown) {
+                // Run on the gateway's executor rather than the tag subscription thread - the HTTP
+                // call (and everything chained after it) used to block tag change delivery.
+                function.getApi().getGatewayContext().getScheduledExecutorService().execute(() -> {
+                    if (!shutdown) {
+                        executor.run();
+                    }
+                });
             }
         } catch (Throwable t) {
             logger.error("Error executing tag change listener: " + t.getMessage(), t);

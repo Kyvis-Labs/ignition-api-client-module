@@ -1087,7 +1087,7 @@ The parameter's value.
 
 ## retry
 
-Defines a HTTP status code.
+Used on a `condition` function action. When the condition isn't met, the function that owns the action is run again (with the same inputs) after `duration`, for example to poll until a job reports that it's finished. Retries stop once the condition is met or after `max` consecutive retries; the next regular execution of the function starts a fresh series. At most one retry is scheduled per response, and pending retries are cancelled when the API is reloaded or disabled.
 
 ### Parameters
 
@@ -1103,10 +1103,10 @@ The time unit of the duration. Possible values are:
 - hours
 - days
 
-Default value is *minute*.
+Default value is *minutes*.
 ___
 **max** number *(optional)*
-The max number of retries. Default value is *5*.
+The max number of consecutive retries. Default value is *5*.
 
 ## rename
 

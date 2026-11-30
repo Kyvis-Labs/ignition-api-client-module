@@ -2,15 +2,23 @@ package com.kyvislabs.api.client.gateway.api.functions;
 
 import java.util.Date;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class Retry {
     private int duration;
     private TimeUnit unit;
-    private ScheduledFuture scheduledFuture;
     private int max;
     private int executionCount;
+    // Every retry that's been scheduled but hasn't started yet, so shutdown() can cancel all of them
+    // (previously only the most recently scheduled one was tracked, so the others outlived a reload
+    // and ran against the dead API instance).
+    private final Set<ScheduledFuture<?>> pending = ConcurrentHashMap.newKeySet();
+    private volatile boolean shutdown = false;
 
     public Retry(int duration, TimeUnit unit, int max) {
         this.duration = duration;
@@ -50,24 +58,63 @@ public class Retry {
         this.executionCount = 0;
     }
 
-    public synchronized void increaseExecutionCount() {
-        this.executionCount += 1;
+    /**
+     * Claims one retry attempt. Returns false once {@code max} consecutive retries have been used
+     * (resetting the count, so a later, independent execution starts a fresh series) or after
+     * shutdown. Previously the count was never incremented, so a condition that never became true
+     * retried forever.
+     */
+    public synchronized boolean tryAcquireAttempt() {
+        if (shutdown) {
+            return false;
+        }
+        if (executionCount >= max) {
+            executionCount = 0;
+            return false;
+        }
+        executionCount++;
+        return true;
     }
 
-    public boolean canExecute() {
-        return getExecutionCount() < getMax();
+    public void schedule(ScheduledExecutorService executorService, Runnable task) {
+        if (shutdown) {
+            return;
+        }
+        if (getDuration() == 0) {
+            executorService.execute(() -> {
+                if (!shutdown) {
+                    task.run();
+                }
+            });
+            return;
+        }
+        AtomicReference<ScheduledFuture<?>> self = new AtomicReference<>();
+        ScheduledFuture<?> future = executorService.schedule(() -> {
+            ScheduledFuture<?> me = self.get();
+            if (me != null) {
+                pending.remove(me);
+            }
+            if (!shutdown) {
+                task.run();
+            }
+        }, getDuration(), getUnit());
+        self.set(future);
+        pending.add(future);
+        if (shutdown) {
+            // Lost a race with shutdown() - make sure this one doesn't survive it.
+            future.cancel(false);
+            pending.remove(future);
+        }
     }
 
-    public Date getNextDate() {
-        return new Date(new Date().getTime() + getUnit().toMillis(getDuration()));
-    }
-
-    public synchronized void setScheduledFuture(ScheduledFuture scheduledFuture) {
-        this.scheduledFuture = scheduledFuture;
-    }
-
-    public ScheduledFuture getScheduledFuture() {
-        return scheduledFuture;
+    public void shutdown() {
+        shutdown = true;
+        for (ScheduledFuture<?> future : pending) {
+            // false, not true: shutdown can be reached from inside a retry's own running task (see
+            // Schedule.shutdown()), and interrupting would interrupt the calling thread itself.
+            future.cancel(false);
+        }
+        pending.clear();
     }
 
     @Override
