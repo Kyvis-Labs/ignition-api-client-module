@@ -30,4 +30,15 @@ public class ResourceTypes {
                             .instanceMetric("webhooksFailed", API.getMetricName("%s", "webhooks.failed"))
                     )
                     .build();
+
+    public static final ResourceType CREDENTIALS_RESOURCE_TYPE =
+            new ResourceType(MODULE_ID, "api-credentials");
+
+    // Deliberately no route delegate: these resources hold live tokens and are only ever read and
+    // written by the module itself, so they aren't exposed through the generic resource REST routes.
+    public static final ResourceTypeMeta<APICredentials> CREDENTIALS_RESOURCE_TYPE_META =
+            ResourceTypeMeta.newBuilder(APICredentials.class)
+                    .resourceType(CREDENTIALS_RESOURCE_TYPE)
+                    .categoryName("API Credentials")
+                    .build();
 }

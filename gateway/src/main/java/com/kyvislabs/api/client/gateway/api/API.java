@@ -235,6 +235,10 @@ public class API implements WriteHandler {
      * Persists a change to this API's resource (e.g. an updated variable or webhook key) so it
      * survives a gateway restart. Note this will trigger an async reload of this API instance.
      */
+    public APIManager getAPIManager() {
+        return apiManager;
+    }
+
     public void persistResource(UnaryOperator<APIResource> mutator) {
         apiManager.updateResource(name, mutator);
     }
