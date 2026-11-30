@@ -83,9 +83,13 @@ public class SessionAuth extends AbstractAuthType {
             obj.addProperty(param.getName(),param.getValue(store).toString());
         }
         
-        RequestBuilder builder = api.getRequestBuilder(url, Function.Method.POST).body(obj.toString());
+        RequestBuilder builder = api.getRequestBuilder(url, Function.Method.POST)
+                .headers(Map.of("Content-Type", "application/json"))
+                .body(obj.toString());
 
-        logger.debug(api.getName() + " request [method=" + Function.Method.POST.toString() + ", url=" + url + ", headers=none, params=none, body=" + obj.toString() + "]");
+        if (logger.isDebugEnabled()) {
+            logger.debug(api.getName() + " request [method=" + Function.Method.POST.toString() + ", url=" + url + ", headers=none, params=none, body=<redacted login body>]");
+        }
 
         RawResponse res = builder.send();
         boolean success = res.statusCode() >= 200 && res.statusCode() <= 299;
@@ -97,6 +101,14 @@ public class SessionAuth extends AbstractAuthType {
             setAuthenticated(false);
             throw new APIException("SessionAuth: Failed login");
         }
+    }
+
+    @Override
+    public boolean invalidate() {
+        // The server rejected our session cookie (typically a server-side session timeout) - mark
+        // ourselves logged out so authenticate() actually logs in again.
+        setAuthenticated(false);
+        return true;
     }
 
     @Override

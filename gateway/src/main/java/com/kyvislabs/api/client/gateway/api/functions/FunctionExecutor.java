@@ -2,6 +2,7 @@ package com.kyvislabs.api.client.gateway.api.functions;
 
 import com.kyvislabs.api.client.common.exceptions.APIException;
 import com.kyvislabs.api.client.gateway.api.API;
+import com.kyvislabs.api.client.gateway.api.authentication.Redact;
 import com.kyvislabs.api.client.gateway.api.interfaces.VariableStore;
 import net.dongliu.requests.HttpHeaders;
 import net.dongliu.requests.RawResponse;
@@ -16,7 +17,6 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
-import java.util.stream.Collectors;
 
 public class FunctionExecutor implements Runnable, Callable<Integer> {
     private Logger logger;
@@ -58,10 +58,12 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
 
         long setupEndTime = System.currentTimeMillis();
 
-        logger.debug(function.getApi().getName() + " request [method=" + function.getMethod().toString() + ", url=" + url + ", headers=" + headers.keySet().stream()
-                .map(key -> key + "=" + headers.get(key).toString())
-                .collect(Collectors.joining(", ", "{", "}")) + ", params=" + params.stream()
-                .map(key -> key.name() + "=" + key.value().toString()).collect(Collectors.joining(", ", "{", "}")) + ", body=" + body + "]");
+        if (logger.isDebugEnabled()) {
+            // Header/param values are redacted by name (Authorization, *token*, *secret*, ...) and
+            // rendered null-safely - a null header/param value used to NPE here and abort the request.
+            logger.debug(function.getApi().getName() + " request [method=" + function.getMethod().toString() + ", url=" + url
+                    + ", headers=" + Redact.map(headers) + ", params=" + Redact.entries(params) + ", body=" + body + "]");
+        }
 
         long callStartTime = System.currentTimeMillis();
 
@@ -132,7 +134,9 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
             contentType = function.getResponseType().getContentType();
         }
 
-        logger.debug(function.getApi().getName() + " response [statusCode=" + statusCode + ", contentType=" + contentType + ", response=" + response + "]");
+        if (logger.isDebugEnabled()) {
+            logger.debug(function.getApi().getName() + " response [statusCode=" + statusCode + ", contentType=" + contentType + ", response=" + response + "]");
+        }
 
         function.updateStatusTag("ResponseCode", statusCode);
         function.setStatus(success ? Function.FunctionStatus.SUCCESS : Function.FunctionStatus.FAILED);
@@ -179,10 +183,12 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
                     api.getAuthType().authenticate(store);
                 }
 
-                // Handle an unauthorized response, login, and try again
+                // Handle an unauthorized response: discard the rejected credentials, log in again,
+                // and retry once. The generation recorded before sending lets reauthenticate() skip
+                // the login if another function already re-authenticated in the meantime.
+                long authGeneration = api.getAuthType().getGeneration();
                 ret = _execute();
-                if (ret == 401) {
-                    api.getAuthType().authenticate(store);
+                if (ret == 401 && api.getAuthType().reauthenticate(store, authGeneration)) {
                     ret = _execute();
                 }
             } catch (Throwable ex) {

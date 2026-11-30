@@ -13,22 +13,14 @@ import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
+import java.time.Instant;
 import java.util.*;
-import java.util.stream.Collectors;
 
 public class TokenAuth extends AbstractAuthType {
     public static final String AUTH_TYPE = "token";
     public static final String VARIABLE_USER = "authType-token-username";
     public static final String VARIABLE_PASSWORD = "authType-token-password";
     public static final String VARIABLE_EXPIRATION = "authType-token-expiration";
-
-    // DateTimeFormatter is immutable and thread-safe, unlike SimpleDateFormat. hasExpired() and
-    // authenticate() can both run concurrently from different functions' scheduled executor
-    // threads sharing this one TokenAuth instance, so a mutable SimpleDateFormat field here was a
-    // real (if rare) source of corrupted parses/formats under concurrent access.
-    private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private Logger logger;
     private ValueString url;
@@ -38,6 +30,14 @@ public class TokenAuth extends AbstractAuthType {
     private List<Parameter> parameters;
     private Integer expiresIn;
     private List<String> tokens;
+    private long refreshMargin;
+    // Set by invalidate() after a 401: the stored tokens were rejected, so ignore them until the next
+    // successful authenticate(). Deliberately in-memory only - a reload starts from the persisted
+    // tokens and recovers the same way on its first 401.
+    private volatile boolean invalidated = false;
+    // Only meaningful when no "tokens" are configured (the login's effect is then e.g. a cookie on a
+    // shared session, with nothing persisted to check): whether this instance has logged in yet.
+    private volatile boolean loggedIn = false;
 
     public TokenAuth(API api) {
         super(api);
@@ -64,7 +64,8 @@ public class TokenAuth extends AbstractAuthType {
         this.passwordKey = ValueString.parseValueString(api, yamlMap, "passwordKey", "password");
         headers.parse(version, yamlMap);
         this.parameters = Parameter.parseParameters(api, version, yamlMap);
-        this.expiresIn = (Integer) yamlMap.getOrDefault("expiresIn", null);
+        this.expiresIn = yamlMap.get("expiresIn") == null ? null : Integer.valueOf(yamlMap.get("expiresIn").toString());
+        this.refreshMargin = Long.parseLong(yamlMap.getOrDefault("refreshMargin", "60").toString());
 
         if (yamlMap.containsKey("tokens")) {
             List codesList = (List) yamlMap.get("tokens");
@@ -80,34 +81,56 @@ public class TokenAuth extends AbstractAuthType {
         return new HashMap<>();
     }
 
-    private Boolean hasExpired() throws APIException {
-        if (getExpiresIn() == null) {
-            return false;
-        }
-
+    private boolean hasExpired() throws APIException {
         String expirationDateStr = api.getVariables().getVariable(VARIABLE_EXPIRATION);
         try {
-            // A blank value is functionally "never set" - persisted resources from before the
-            // Variables.persist() null-vs-empty-string fix can still have "" baked in here, so this
-            // stays even though persist() no longer produces it going forward.
-            if (expirationDateStr != null && !expirationDateStr.isEmpty()) {
-                LocalDateTime expirationDate = LocalDateTime.parse(expirationDateStr, DATE_FORMATTER);
-                boolean stillValid = expirationDate.isAfter(LocalDateTime.now());
-                logger.debug("Expiration date: " + expirationDateStr + " (" + stillValid + ")");
-                if (stillValid) {
-                    return false;
-                }
+            Instant expiration = TokenExpiry.parse(expirationDateStr);
+            if (expiration == null) {
+                return true;
             }
-
-            return true;
+            boolean expired = TokenExpiry.isExpired(expiration, Math.min(refreshMargin, getExpiresIn() / 2));
+            logger.debug("Expiration date: " + expirationDateStr + " (expired=" + expired + ")");
+            return expired;
         } catch (Throwable ex) {
             throw new APIException("Token: Error checking expiration date", ex);
         }
     }
 
+    private boolean hasAllTokens() {
+        for (String token : getTokens()) {
+            try {
+                if (api.getVariables().getVariable("auth-" + token) == null) {
+                    return false;
+                }
+            } catch (APIException ex) {
+                // Not declared yet - never obtained.
+                return false;
+            }
+        }
+        return true;
+    }
+
     @Override
     public synchronized boolean isAuthenticated() throws APIException {
-        return !hasExpired();
+        if (invalidated) {
+            return false;
+        }
+        if (getTokens().isEmpty()) {
+            if (!loggedIn) {
+                return false;
+            }
+        } else if (!hasAllTokens()) {
+            // Previously, with no expiresIn configured, this reported "authenticated" before any
+            // login had ever happened, so the tokens were never fetched at all.
+            return false;
+        }
+        return getExpiresIn() == null || !hasExpired();
+    }
+
+    @Override
+    public boolean invalidate() {
+        invalidated = true;
+        return true;
     }
 
     private synchronized ValueString getUrl() {
@@ -160,9 +183,10 @@ public class TokenAuth extends AbstractAuthType {
         String body = bodyObj.toString();
 
         RequestBuilder builder = api.getRequestBuilder(url, Function.Method.POST).headers(headersMap).body(body);
-        logger.debug(api.getName() + " request [method=" + Function.Method.POST.toString() + ", url=" + url + ", headers=" + headersMap.keySet().stream()
-                .map(key -> key + "=" + headersMap.get(key).toString())
-                .collect(Collectors.joining(", ", "{", "}")) + ", params=none, body=" + body + "]");
+        if (logger.isDebugEnabled()) {
+            logger.debug(api.getName() + " request [method=" + Function.Method.POST.toString() + ", url=" + url
+                    + ", headers=" + Redact.map(headersMap) + ", params=none, body=<redacted login body>]");
+        }
 
         RawResponse res = builder.send();
         boolean success = res.statusCode() >= 200 && res.statusCode() <= 299;
@@ -188,8 +212,7 @@ public class TokenAuth extends AbstractAuthType {
                         }
 
                         if (getExpiresIn() != null) {
-                            String expiration = LocalDateTime.now().plusSeconds(getExpiresIn()).format(DATE_FORMATTER);
-                            api.getVariables().setVariable(VARIABLE_EXPIRATION, expiration);
+                            api.getVariables().setVariable(VARIABLE_EXPIRATION, TokenExpiry.fromNow(getExpiresIn()));
                         }
                     } catch (Exception ex) {
                         // Runnable.run() can't declare checked exceptions; rethrow unchecked so the
@@ -197,12 +220,16 @@ public class TokenAuth extends AbstractAuthType {
                         throw new RuntimeException(ex);
                     }
                 });
+                invalidated = false;
+                loggedIn = true;
             } catch (Throwable ex) {
-                logger.error("Error parsing response");
+                // Previously only logged (without the exception), leaving the caller to carry on as
+                // if the login had worked.
+                throw new APIException("Token: Error parsing login response", ex);
             }
         } else {
-            logger.debug("Failed authentication (" + res.statusCode() + "): " + res.readToText());
-            throw new APIException("Token: Failed login");
+            logger.debug("Failed authentication (" + res.statusCode() + ")");
+            throw new APIException("Token: Failed login (HTTP " + res.statusCode() + ")");
         }
     }
 }

@@ -370,7 +370,9 @@ public class APIManager {
                         authType.requiresAuthCode(),
                         authType.requiresCaptcha(),
                         authType.requiresTwoFactor(),
-                        authType.getGrantType() == OAuth2.GrantType.AUTHORIZATIONCODE ? authType.getAuthorizationUrl() : null,
+                        // Deliberately no authorization URL here: building one starts an
+                        // authorization attempt (new single-use state + PKCE verifier), which a
+                        // read-only GET must not do - see the authorize-url route below.
                         authType.getGrantType() == OAuth2.GrantType.AUTHORIZATIONCODE ? authType.getActualRedirectUrl() : null
                 );
             } catch (APIException ex) {
@@ -382,6 +384,23 @@ public class APIManager {
                 return null;
             }
         }).method(HttpMethod.GET).requirePermission(PermissionType.READ).type(RouteGroup.TYPE_JSON).renderer(GatewayHook.GSON::toJson).mount();
+
+        routes.newRoute("/api/v1/oauth2/:name/authorize-url").handler((requestContext, httpServletResponse) -> {
+            try {
+                OAuth2 authType = getOAuth2(requestContext.getParameter("name"));
+                if (authType.getGrantType() != OAuth2.GrantType.AUTHORIZATIONCODE) {
+                    throw new APIException("OAuth2: authorization URL only applies to the authorization code grant");
+                }
+                return new OAuth2AuthorizeUrl(authType.startAuthorization());
+            } catch (APIException ex) {
+                httpServletResponse.sendError(HttpServletResponse.SC_NOT_FOUND, ex.getMessage());
+                return null;
+            } catch (Throwable t) {
+                logger.error("Error starting OAuth2 authorization", t);
+                httpServletResponse.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, t.toString());
+                return null;
+            }
+        }).method(HttpMethod.POST).requirePermission(PermissionType.WRITE).type(RouteGroup.TYPE_JSON).renderer(GatewayHook.GSON::toJson).mount();
 
         routes.newRoute("/api/v1/oauth2/:name/authorize").handler((requestContext, httpServletResponse) -> {
             try {
@@ -402,10 +421,10 @@ public class APIManager {
             try {
                 OAuth2 authType = getOAuth2(requestContext.getParameter("name"));
                 CodeRequest body = GatewayHook.GSON.fromJson(requestContext.readBody(), CodeRequest.class);
-                authType.setAuthorizationCode(body.code());
+                authType.submitManualAuthorizationCode(body.code());
                 return Map.of("success", true);
             } catch (APIException ex) {
-                httpServletResponse.sendError(HttpServletResponse.SC_NOT_FOUND, ex.getMessage());
+                httpServletResponse.sendError(HttpServletResponse.SC_BAD_REQUEST, ex.getMessage());
                 return null;
             } catch (Throwable t) {
                 logger.error("Error saving authorization code", t);
@@ -421,7 +440,7 @@ public class APIManager {
                 authType.setCaptchaCode(body.code());
                 return Map.of("success", true);
             } catch (APIException ex) {
-                httpServletResponse.sendError(HttpServletResponse.SC_NOT_FOUND, ex.getMessage());
+                httpServletResponse.sendError(HttpServletResponse.SC_BAD_REQUEST, ex.getMessage());
                 return null;
             } catch (Throwable t) {
                 logger.error("Error saving captcha code", t);
@@ -483,7 +502,8 @@ public class APIManager {
     private record CertificateInfo(String certificate, boolean hasPrivateKey) {}
     private record CertificateUpdate(String certificate, String privateKey) {}
     private record OAuth2Status(boolean enabled, String grantType, boolean requiresPKCE, boolean requiresAuthCode,
-                                 boolean requiresCaptcha, boolean requiresTwoFactor, String authorizationUrl, String redirectUrl) {}
+                                 boolean requiresCaptcha, boolean requiresTwoFactor, String redirectUrl) {}
+    private record OAuth2AuthorizeUrl(String authorizationUrl) {}
     private record OAuth2AuthorizeResult(String captchaImageBase64) {}
     private record CodeRequest(String code) {}
 
