@@ -22,7 +22,7 @@ const APIEditDrawer = ({ open, onClose, onComplete, apiName, context }: APIEditD
   } = context;
 
   return (
-    <Drawer open={open} anchor={'right'} id={`drawer-${apiName}`}>
+    <Drawer open={open} anchor={'right'} id={`drawer-${apiName}`} size={DrawerTemplateSize.LARGE}>
       <DrawerTemplate
         path={[`Edit ${apiName}`]}
         size={DrawerTemplateSize.LARGE}

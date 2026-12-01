@@ -82,7 +82,7 @@ const toRow = (row: any): APIRow => ({
 const APIsPage = () => {
   const { notifySuccess, notifyError } = useToastNotifications();
   const {
-    classes: { acTableContainer, acBlankStateContainer, acFontRed, acDeleteButton },
+    classes: { acTableContainer, acBlankStateContainer, acFontRed, acDeleteButton, acModalFrame },
   } = getAPIClientPageStyles();
 
   const [createModal, setCreateModal] = useState<boolean>(false);
@@ -397,6 +397,7 @@ const APIsPage = () => {
     <Modal
       open={createModal}
       onClose={() => setCreateModal(false)}
+      className={acModalFrame}
       hideHeader={true}
       title={'Add API'}
       modalConfig={{ content: <APIAddModal close={() => setCreateModal(false)} create={addAPI} context={context} /> }}

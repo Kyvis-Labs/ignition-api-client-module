@@ -74,12 +74,18 @@ export const getAPIClientPageStyles = makeStyles()((theme: any) => {
         },
       },
     },
+    // Applied to the web-ui Modal's own frame (via its className), which is a fixed 28.125rem
+    // otherwise - too narrow for the configuration builder. !important because the Modal merges
+    // its own width class after ours.
+    acModalFrame: {
+      width: 'min(1000px, 92vw) !important',
+      maxWidth: '92vw',
+    },
     acModal: {
       display: 'flex',
       flexDirection: 'column',
-      // Room for the configuration builder.
-      width: 'min(1000px, 92vw)',
-      maxHeight: '85vh',
+      width: '100%',
+      maxHeight: '80vh',
       overflowY: 'auto',
     },
     acModalFooter: {
