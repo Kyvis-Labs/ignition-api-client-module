@@ -826,6 +826,71 @@ The most recent result of every function is available to scripts through `system
 ___
 **cacheMaxBytes** integer *(optional)*
 Largest response body kept as the last result; a larger body is dropped (the result is marked `truncated`). Default value is *1048576* (1 MB).
+___
+**pagination** [pagination](#pagination) *(optional)*
+Fetches every page of a paged list, so the actions see all of the items at once.
+
+### Status tags
+
+Each function has a `Status` folder at `[API]<api name>/Functions/<function>/Status` (UDT `Functions/Status`): `State`, `Status` (Success or Failed), `ResponseCode`, `Response` (the body of an error), `Schedule`, `LastExecution`, `NextExecution`, the `LastExecution...Duration` timings, and `LastSuccess`: when the request, every page and every action last succeeded. A tag keeps its old timestamp when it is written with the same value, so read `LastSuccess` to know whether data written by the function is current.
+
+## pagination
+
+Many list endpoints return their items a page at a time. With `pagination`, the module asks for the first page, keeps asking until it has every page, and hands the actions one response: the first page with the array at `items` holding every page's items. If any page fails, the function fails and the actions see nothing, rather than a list with items missing.
+
+Paging stops at a page shorter than `limit`, an empty page, once `total` items have been read, or after `maxPages` pages (logged as a warning when items were left).
+
+### Parameters
+
+**type** string *(optional)*
+How pages are asked for:
+
+ - offset - an item offset and a page size (`?offset=200&limit=100`)
+ - page - a page number and a page size (`?page=3&limit=100`)
+
+Default value is *offset*.
+___
+**items** string *(required)*
+JSON path of the array in each page, such as `$.data`.
+___
+**limit** integer *(optional)*
+Items asked for per page. Default value is *100*.
+___
+**limitParam** string *(optional)*
+Query parameter for the page size. Default value is *limit*.
+___
+**offsetParam** string *(optional)*
+offset only: query parameter for the offset of the page's first item. Default value is *offset*.
+___
+**pageParam** string *(optional)*
+page only: query parameter for the page number. Default value is *page*.
+___
+**firstPage** integer *(optional)*
+page only: number of the first page. Default value is *1*.
+___
+**total** string *(optional)*
+JSON path of the total number of items, such as `$.totalCount`. Lets paging stop without asking for an empty page.
+___
+**maxPages** integer *(optional)*
+Most pages to read. Default value is *50*.
+
+### Example
+
+```yaml
+functions:
+  clients:
+    url: "{{var::baseUrl}}/proxy/network/integration/v1/sites/{{var::siteId}}/clients"
+    responseType: json
+    pagination:
+      items: "$.data"
+      limit: 200
+      total: "$.totalCount"
+    actions:
+      - action: tag
+        type: document
+        tagName: Clients
+        filter: "{{jsonPath::$.data}}"
+```
 
 ## body<span id="httpbody"><span>
 
