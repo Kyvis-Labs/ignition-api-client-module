@@ -35,6 +35,7 @@ public class Function implements VariableStore {
     private FunctionStatus status;
     private HttpSettings.Timeouts timeouts;
     private HttpSettings.Retry httpRetry;
+    private Pagination pagination;
     // Most recent execution result, readable via system.api.getLastResult(). Always kept in memory;
     // also written to disk when the function sets cacheResult: true, so it survives a restart.
     private volatile LastResult lastResult;
@@ -95,6 +96,7 @@ public class Function implements VariableStore {
             redirectNoHeaders = (boolean) yamlMap.getOrDefault("redirectNoHeaders", false);
             timeouts = HttpSettings.parseTimeouts(yamlMap);
             httpRetry = HttpSettings.parseRetry(yamlMap);
+            pagination = Pagination.parse(yamlMap);
             cacheResult = Boolean.parseBoolean(yamlMap.getOrDefault("cacheResult", "false").toString());
             cacheMaxBytes = Integer.parseInt(yamlMap.getOrDefault("cacheMaxBytes", String.valueOf(LastResult.DEFAULT_MAX_BYTES)).toString());
 
@@ -194,6 +196,11 @@ public class Function implements VariableStore {
 
     public synchronized boolean isDependsAlways() {
         return dependsAlways;
+    }
+
+    /** How to fetch every page of a paged list, or null for a single request. */
+    public synchronized Pagination getPagination() {
+        return pagination;
     }
 
     public synchronized boolean isRedirectNoHeaders() {

@@ -431,6 +431,42 @@ interface FunctionEditorProps {
   isHandle?: boolean;
 }
 
+const PaginationEditor = ({ base }: { base: Path }) => {
+  const { doc } = useBuilder();
+  const path = [...base, 'pagination'];
+  const type = String(getValue(doc, [...path, 'type']) ?? 'offset').toLowerCase();
+  return (
+    <OptionalBlock path={path} label="Fetch every page (paged list)" initial={{ type: 'offset', items: '$.data', limit: 100 }}>
+      <Grid>
+        <SelectField
+          path={[...path, 'type']}
+          label="Paging"
+          options={[
+            { label: 'Offset and limit', value: 'offset' },
+            { label: 'Page number and size', value: 'page' },
+          ]}
+          defaultValue="offset"
+          alwaysWrite
+        />
+        <TextField path={[...path, 'items']} label="Items" placeholder="$.data" help="JSON path of each page's array." />
+        <NumberField path={[...path, 'limit']} label="Page size" placeholder="100" />
+        <TextField path={[...path, 'limitParam']} label="Page size parameter" placeholder="limit" />
+        {type === 'page' ? (
+          <>
+            <TextField path={[...path, 'pageParam']} label="Page parameter" placeholder="page" />
+            <NumberField path={[...path, 'firstPage']} label="First page number" placeholder="1" />
+          </>
+        ) : (
+          <TextField path={[...path, 'offsetParam']} label="Offset parameter" placeholder="offset" />
+        )}
+        <TextField path={[...path, 'total']} label="Total count" placeholder="$.totalCount" help="Optional JSON path of the item count." />
+        <NumberField path={[...path, 'maxPages']} label="Max pages" placeholder="50" />
+      </Grid>
+      <Note>The actions get one response: the first page with every page's items in Items.</Note>
+    </OptionalBlock>
+  );
+};
+
 const FunctionEditor = ({ base, isHandle }: FunctionEditorProps) => {
   if (isHandle) {
     return (
@@ -452,6 +488,7 @@ const FunctionEditor = ({ base, isHandle }: FunctionEditorProps) => {
       <PairList path={[...base, 'params']} title="Query parameters" keyField="name" valueField="value" addLabel="Add parameter" />
       <PairList path={[...base, 'headers']} title="Headers" keyField="key" valueField="value" addLabel="Add header" help="Added to (and override) the API-wide headers." />
       <BodyEditor base={base} />
+      <PaginationEditor base={base} />
       <ActionsEditor base={base} />
       <Collapsible title="Advanced">
         <Grid>

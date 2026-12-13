@@ -127,6 +127,7 @@ public class APIManager {
         TagBuilder builder = TagBuilder.createUDTDefinition("Functions/Status");
         builder.addMember("ResponseCode", DataType.Int4);
         builder.addMember("LastExecution", DataType.DateTime);
+        builder.addMember("LastSuccess", DataType.DateTime);
         builder.addMember("NextExecution", DataType.DateTime);
         builder.addMember("Response", DataType.String);
         builder.addMember("Schedule", DataType.String);
@@ -136,7 +137,8 @@ public class APIManager {
         builder.addMember("LastExecutionSetupDuration", DataType.Int8);
         builder.addMember("LastExecutionCallDuration", DataType.Int8);
         builder.addMember("LastExecutionProcessDuration", DataType.Int8);
-        tagManager.registerUDT(builder.build(), CollisionPolicy.Ignore);
+        // MergeOverwrite, not Ignore: a definition saved by an older version gains new members.
+        tagManager.registerUDT(builder.build(), CollisionPolicy.MergeOverwrite);
     }
 
     public void shutdown() {

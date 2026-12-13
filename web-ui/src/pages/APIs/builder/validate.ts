@@ -28,6 +28,15 @@ export const validateConfig = (doc: YamlDoc): string[] => {
         warnings.push(`${label}: runs "${dep}" first, but there's no function with that name.`);
       }
     }
+    const pagination = getValue(doc, [...base, 'pagination']);
+    if (pagination !== undefined) {
+      if (!pagination || !pagination.items) {
+        warnings.push(`${label}: paging needs Items, the JSON path of each page's array.`);
+      }
+      if (pagination && pagination.type && !['offset', 'page'].includes(String(pagination.type).toLowerCase())) {
+        warnings.push(`${label}: paging must be offset or page.`);
+      }
+    }
     const actions: any[] = getValue(doc, [...base, 'actions']) ?? [];
     actions.forEach((action, i) => {
       const where = `${label}, action ${i + 1}`;
