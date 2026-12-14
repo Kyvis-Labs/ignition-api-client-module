@@ -125,8 +125,11 @@ public class TagManager {
 
     public void registerUDTs(List<TagConfiguration> udts, CollisionPolicy policy) throws Exception {
         List<TagConfiguration> finalUdts = new ArrayList<>();
+        // Ignore skips definitions that already exist; MergeOverwrite/Overwrite update them (so a
+        // definition saved by an older module version gains new members).
+        boolean update = policy == CollisionPolicy.MergeOverwrite || policy == CollisionPolicy.Overwrite;
         for (TagConfiguration udt : udts) {
-            if (!tagExists(udt.getPath().toStringFull())) {
+            if (update || !tagExists(udt.getPath().toStringFull())) {
                 finalUdts.add(udt);
                 logger.debug("Registering UDT: " + udt.toString());
             }

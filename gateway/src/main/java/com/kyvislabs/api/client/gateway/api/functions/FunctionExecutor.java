@@ -52,6 +52,10 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
         function.applyTimeouts(builder);
         builder.headers(headers);
         List<net.dongliu.requests.Parameter<Object>> params = Parameter.getParameters(function.getParameters(), store);
+        Pagination pagination = function.getPagination();
+        if (pagination != null) {
+            params = pagination.withParams(params, 0);
+        }
         builder.params(params);
         String body = function.getBody().build(builder, store);
 
@@ -151,12 +155,19 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
 
         long processStartTime = 0;
         long processEndTime = 0;
+        if (success && pagination != null) {
+            response = fetchRemainingPages(pagination, url, headers, params, response);
+        }
+
         if (success) {
             processStartTime = System.currentTimeMillis();
             response = function.getResponseFormat().format(store, response);
             recordResult(statusCode, contentType, response, true, null);
             function.getActions().handleResponse(store, statusCode, contentType, response);
             processEndTime = System.currentTimeMillis();
+            // Request, every page and every action succeeded. Tags keep their old timestamp when a
+            // value is unchanged, so this is how a reader knows the data is current.
+            function.updateStatusTag("LastSuccess", new Date(processEndTime));
         } else {
             recordResult(statusCode, contentType, response, false, null);
         }
@@ -171,6 +182,42 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
         function.setHasExecuted();
 
         return statusCode;
+    }
+
+    /**
+     * Fetches the pages after the first and returns one response with every page's items. Any page
+     * failing fails the function, so actions never see a partial list.
+     */
+    private String fetchRemainingPages(Pagination pagination, String url, Map<String, Object> headers,
+                                       List<net.dongliu.requests.Parameter<Object>> firstParams, String first) throws APIException {
+        Pagination.Pages pages = pagination.pages();
+        boolean more = pages.add(first);
+        while (more) {
+            int n = pages.count();
+            RequestBuilder builder = function.getApi().getRequestBuilder(url, function.getMethod());
+            function.applyTimeouts(builder);
+            builder.headers(headers);
+            builder.params(pagination.withParams(firstParams, n));
+            function.getBody().build(builder, store);
+            int statusCode;
+            String body;
+            try (RawResponse res = sendWithRetry(builder)) {
+                statusCode = res.statusCode();
+                body = res.readToText();
+            }
+            if (statusCode < 200 || statusCode > 299) {
+                function.updateStatusTag("ResponseCode", statusCode);
+                function.setStatus(Function.FunctionStatus.FAILED);
+                throw new APIException("HTTP " + statusCode + " for page " + (n + 1) + " of " + url);
+            }
+            more = pages.add(body);
+        }
+        if (pages.truncated()) {
+            logger.warn(function.getApi().getName() + ": " + url + " has more than " + pagination.maxPages()
+                    + " pages; only the first " + pagination.maxPages() + " were read (raise pagination maxPages)");
+        }
+        logger.debug(function.getApi().getName() + ": " + pages.count() + " pages from " + url);
+        return pages.merged();
     }
 
     private void recordResult(Integer statusCode, String contentType, String body, boolean success, String error) {
