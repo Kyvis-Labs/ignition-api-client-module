@@ -17,7 +17,7 @@ plugins {
 extra.set("sdk_version", "2027.2.0-beta2")
 
 allprojects {
-    version = "2.0.0"
+    version = "3.0.0"
 }
 
 ignitionModule {
@@ -87,9 +87,6 @@ ignitionModule {
      *
      * If any of module's required module dependencies are not present, the
      * gateway will fault on loading the module.
-     *
-     * NOTE: For modules targeting Ignition 8.3 and later. Use `moduleDependencies` for 8.1 and earlier.
-     * This property will only add the "required" flag if {requiredIgnitionVersion} is at least 8.3
      *
      */
 

@@ -19,9 +19,6 @@ import java.util.concurrent.ConcurrentHashMap;
  * ConfigurationManager - webhook keys are runtime state tracked against an external system, not
  * config, and persisting one shouldn't force the owning API to reload (it's typically already
  * running, mid-execution more often than not). Same pattern StoreFileAction uses for saved files.
- *
- * Shared between Webhook (the normal runtime read/write path) and APIMigrationStrategy (which seeds
- * this store directly during an 8.1->8.3 migration).
  */
 public class WebhookKeyStore {
     /**

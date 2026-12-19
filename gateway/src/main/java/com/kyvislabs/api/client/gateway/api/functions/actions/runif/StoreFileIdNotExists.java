@@ -52,7 +52,7 @@ public class StoreFileIdNotExists extends RunIf {
         String resolvedFileId = getFileId().getValue(store, response);
         String resolvedFileName = getFileName().getValue(store, response);
 
-        // In 8.3, check file existence on disk instead of querying the DB
+        // Saved files are tracked on disk (see StoreFileAction), so check there
         File dataDir = function.getApi().getGatewayContext().getSystemManager().getDataDir();
         File moduleDir = new File(dataDir, "modules/" + AbstractScriptFunctionsScriptModule.MODULE_ID);
         File apiDir = new File(moduleDir, function.getApi().getName());

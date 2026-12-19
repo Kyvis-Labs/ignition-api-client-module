@@ -36,23 +36,9 @@ public class Variables implements YamlParser, VariableStore {
 
         // Load variables from embedded APIResource
         APIResource resource = api.getResource();
-        // ---- TEMPORARY MIGRATION - safe to delete once every gateway has been upgraded past the
-        // point where all variables were encrypted regardless of sensitivity (see persist()) ----
-        // Gateways upgraded from before the sensitive/plain-text field split have every non-sensitive
-        // variable stuck encrypted in `value` with nothing in `plainValue`. Reading already falls back
-        // to decrypting `value` below, so nothing is broken - but without this, a variable nobody ever
-        // edits again would stay encrypted in config.json forever, since persist() only migrates a
-        // variable's storage the next time it's actually changed. This collects any such variable so
-        // it can be force-migrated after the load loop below, instead of waiting indefinitely.
-        Set<String> legacyEncryptedNonSensitive = new HashSet<>();
         if (resource.variables() != null) {
             for (APIResource.APIVariable variable : resource.variables()) {
                 logger.debug("Loading variable '" + variable.key() + "' from APIResource");
-                if (!variable.sensitive() && variable.plainValue() == null && variable.value() != null) {
-                    // Legacy: resources persisted before plainValue existed have every variable
-                    // encrypted regardless of sensitivity - flag it for migration below.
-                    legacyEncryptedNonSensitive.add(variable.key());
-                }
                 String value = readValue(variable);
                 variableValues.put(variable.key(), value);
                 variableMeta.put(variable.key(), new VariableMeta(
@@ -60,17 +46,6 @@ public class Variables implements YamlParser, VariableStore {
                 ));
             }
         }
-        if (!legacyEncryptedNonSensitive.isEmpty()) {
-            logger.debug("Migrating " + legacyEncryptedNonSensitive.size() + " variable(s) from encrypted to plain-text storage: " + legacyEncryptedNonSensitive);
-            dirtyKeys.addAll(legacyEncryptedNonSensitive);
-            // Off this thread and slightly deferred rather than persisting synchronously here - this
-            // constructor can run from inside the async resource-change callback that's reloading the
-            // API, and persist() -> updateResource() blocks waiting on that same notification
-            // machinery to confirm the push, which is exactly the kind of self-call this needs to
-            // avoid. Each affected API migrates at most once: the next load finds nothing left to fix.
-            api.getGatewayContext().getExecutionManager().executeOnce(this::persist);
-        }
-        // ---- END TEMPORARY MIGRATION ----
 
         // Runtime auth state (tokens, expirations, authorization codes) lives in this API's separate
         // credentials resource - see APICredentials. Overlay it on top of whatever APIResource had:
@@ -85,12 +60,13 @@ public class Variables implements YamlParser, VariableStore {
             }
         }
 
-        // ---- TEMPORARY MIGRATION (credentials split) - safe to delete once every gateway has run a
-        // version with the separate credentials resource ----
+        // ---- MIGRATION (credentials split) - needed for upgrades from 2.x (Ignition 8.3), which
+        // predates the separate credentials resource ----
         // Runtime auth state used to be persisted inside APIResource. Move any still found there into
         // the credentials resource (unless it already has a newer value) and strip it from APIResource
         // - one last APIResource change, so at most one more reload of this API. Deferred off this
-        // thread for the same reason as the migration above.
+        // thread: this constructor can run from inside the async resource-change callback that's
+        // reloading the API, and persistResource() blocks on that same notification machinery.
         Set<String> runtimeKeysInResource = new HashSet<>();
         if (resource.variables() != null) {
             for (APIResource.APIVariable variable : resource.variables()) {
@@ -104,7 +80,7 @@ public class Variables implements YamlParser, VariableStore {
             toCarryOver.removeAll(inCredentials);
             api.getGatewayContext().getExecutionManager().executeOnce(() -> migrateRuntimeState(runtimeKeysInResource, toCarryOver));
         }
-        // ---- END TEMPORARY MIGRATION ----
+        // ---- END MIGRATION ----
     }
 
     /**
@@ -121,8 +97,7 @@ public class Variables implements YamlParser, VariableStore {
         if (variable.sensitive() || variable.plainValue() == null) {
             // Sensitive variables always come from the encrypted field, regardless of whether
             // plainValue happens to be populated (it shouldn't be, but this way a secret can never be
-            // read back from the wrong, unencrypted field). Non-sensitive variables persisted before
-            // plainValue existed are also only in the encrypted field.
+            // read back from the wrong, unencrypted field).
             if (variable.value() != null) {
                 try (Plaintext plaintext = Secret.create(api.getGatewayContext(), variable.value()).getPlaintext()) {
                     return plaintext.getAsString();
@@ -379,8 +354,7 @@ public class Variables implements YamlParser, VariableStore {
      * Persists changed variable values so they survive a gateway restart (and reach a redundant
      * backup). Runtime auth state goes to the API's credentials resource, which does not reload the
      * API; configuration variables go to its APIResource, which does. Only config-declared and
-     * "auth-" prefixed variables are persisted - matching the old (8.1) cleanup behavior in
-     * initComplete() - anything else stays in-memory only for the lifetime of this API instance.
+     * "auth-" prefixed variables are persisted - anything else stays in-memory only for the lifetime of this API instance.
      *
      * Merges just the dirty keys into whatever's CURRENTLY persisted, rather than overwriting the
      * whole variables list from this instance's own in-memory snapshot. This module reloads the
@@ -459,8 +433,8 @@ public class Variables implements YamlParser, VariableStore {
 
     /**
      * Snapshot of all known variables (config-declared, auth-, and any other runtime ones) for
-     * display in the Variables drawer. Split into editable ("required && !hidden", matching the old
-     * 8.1 Wicket panel's user-facing section) vs read-only by the caller.
+     * display in the Variables drawer. Split into editable ("required && !hidden") vs read-only by
+     * the caller.
      */
     public synchronized List<VariableInfo> getAllVariables() {
         List<VariableInfo> result = new ArrayList<>();
