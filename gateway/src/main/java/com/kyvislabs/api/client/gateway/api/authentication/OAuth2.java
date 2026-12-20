@@ -76,6 +76,9 @@ public class OAuth2 extends AbstractAuthType {
     private boolean randomUserAgent;
     private String userAgent = null;
     private long refreshMargin;
+    // How the client ID and secret reach the token endpoint: an HTTP Basic header (RFC 6749 2.3.1,
+    // "client_secret_basic") or form fields in the body ("client_secret_post").
+    private boolean basicClientAuth;
     private int defaultExpiresIn;
     private Map<String, String> authParameters;
     // Set by invalidate() after the API rejected our access token with a 401 - forces the next
@@ -137,6 +140,13 @@ public class OAuth2 extends AbstractAuthType {
         this.authCode = Boolean.valueOf(yamlMap.getOrDefault("authCode", "false").toString());
         this.randomUserAgent = Boolean.valueOf(yamlMap.getOrDefault("randomUserAgent", "false").toString());
         this.refreshMargin = Long.parseLong(yamlMap.getOrDefault("refreshMargin", "60").toString());
+        // Defaults keep what every previous version did: Basic for client credentials, the body otherwise.
+        String clientAuth = yamlMap.getOrDefault("clientAuth",
+                this.grantType.equals(GrantType.CLIENTCREDENTIALS) ? "basic" : "body").toString().trim().toLowerCase();
+        if (!clientAuth.equals("basic") && !clientAuth.equals("body")) {
+            throw new APIException("OAuth2: clientAuth must be basic or body");
+        }
+        this.basicClientAuth = clientAuth.equals("basic");
         this.defaultExpiresIn = Integer.parseInt(yamlMap.getOrDefault("defaultExpiresIn", "3600").toString());
 
         // Extra query parameters for the authorization URL. Defaults to Google's access_type/prompt
@@ -446,14 +456,16 @@ public class OAuth2 extends AbstractAuthType {
     private List<Map.Entry<String, String>> getParameters(boolean refresh) throws APIException {
         List<Map.Entry<String, String>> parameters = new ArrayList<>();
 
-        if (!getGrantType().equals(GrantType.CLIENTCREDENTIALS)) {
+        // client_id stays in the body for every grant but client credentials, also with Basic (many providers,
+        // e.g. SmartThings, document it in both places); client credentials sends it in the body only with body auth
+        if (!getGrantType().equals(GrantType.CLIENTCREDENTIALS) || !basicClientAuth) {
             parameters.add(Parameter.of("client_id", getActualClientId()));
         }
 
         if (getGrantType().equals(GrantType.PASSWORD)) {
             parameters.add(Parameter.of("username", api.getVariables().getVariable(VARIABLE_USERNAME)));
             parameters.add(Parameter.of("password", api.getVariables().getVariable(VARIABLE_PASSWORD)));
-        } else if (!getGrantType().equals(GrantType.CLIENTCREDENTIALS)) {
+        } else if (!basicClientAuth) {
             if (getActualClientSecret() != null) {
                 parameters.add(Parameter.of("client_secret", getActualClientSecret()));
             }
@@ -854,8 +866,9 @@ public class OAuth2 extends AbstractAuthType {
 
         Map<String, Object> headers = getHeaders().getHeadersMap(store);
 
-        if (getGrantType().equals(GrantType.CLIENTCREDENTIALS)) {
-            String auth = getActualClientId() + ":" + getActualClientSecret();
+        if (basicClientAuth) {
+            String secret = getActualClientSecret();
+            String auth = getActualClientId() + ":" + (secret == null ? "" : secret);
             headers.put("Authorization", "Basic " + new String(Base64.encodeBase64(auth.getBytes(StandardCharsets.UTF_8)), StandardCharsets.US_ASCII));
         }
 

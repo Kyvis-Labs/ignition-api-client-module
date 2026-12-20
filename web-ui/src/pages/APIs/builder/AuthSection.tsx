@@ -36,6 +36,11 @@ const AuthTypeSelect = ({ type }: { type: string }) => {
   );
 };
 
+const CLIENT_AUTH = [
+  { label: 'In the request body', value: 'body' },
+  { label: 'As a Basic header', value: 'basic' },
+];
+
 const OAuth2Fields = () => {
   const { doc } = useBuilder();
   const grant = String(getValue(doc, [...BASE, 'grantType']) ?? 'authorizationCode').toLowerCase();
@@ -65,6 +70,13 @@ const OAuth2Fields = () => {
         <Grid>
           <TextField path={[...BASE, 'accessTokenKey']} label="Access token field" placeholder="access_token" />
           <NumberField path={[...BASE, 'refreshMargin']} label="Refresh margin (s)" placeholder="60" />
+          <SelectField
+            path={[...BASE, 'clientAuth']}
+            label="Send client ID and secret"
+            options={CLIENT_AUTH}
+            defaultValue={grant === 'clientcredentials' ? 'basic' : 'body'}
+            help="How the token request carries them."
+          />
           <NumberField path={[...BASE, 'defaultExpiresIn']} label="Default lifetime (s)" placeholder="3600" help="If the response has no expires_in." />
           <BoolField path={[...BASE, 'twoFactor']} label="Two-factor code" />
           <BoolField path={[...BASE, 'captcha']} label="Captcha" />
