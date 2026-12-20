@@ -588,6 +588,13 @@ ___
 **refreshMargin** integer *(optional)*
 How many seconds before the access token expires to refresh it, so a request isn't sent with a token that expires mid-flight. Defaults to 60.
 ___
+**clientAuth** string *(optional)*
+How the client id and secret are sent to the access token URL: `basic` (an HTTP Basic `Authorization` header, as many providers such as SmartThings require) or `body` (`client_id` and `client_secret` form fields). Defaults to `basic` for clientCredentials and `body` for the other grant types. With `basic`, `client_id` is still sent in the body for the grant types other than clientCredentials.
+
+```yaml
+clientAuth: basic
+```
+___
 **defaultExpiresIn** integer *(optional)*
 Token lifetime in seconds to assume when the token response has no `expires_in`. Defaults to 3600. If the API rejects the token sooner (401), the module refreshes it and retries automatically.
 ___
