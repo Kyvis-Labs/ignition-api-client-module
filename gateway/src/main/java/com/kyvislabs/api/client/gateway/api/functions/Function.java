@@ -18,6 +18,7 @@ public class Function implements VariableStore {
     private String name;
     private String tagPrefix;
     private ValueString url;
+    private ValueString enabled;
     private Method method;
     private Headers headers;
     private List<Parameter> parameters;
@@ -74,6 +75,8 @@ public class Function implements VariableStore {
                 url = null;
             }
 
+            // Optional on/off switch, read each time the function is about to run (e.g. "{{var::useEvents}}").
+            enabled = ValueString.parseValueString(api, yamlMap, "enabled", false);
             method = Method.valueOf(yamlMap.getOrDefault("method", "get").toString().toUpperCase());
             headers.parse(version, yamlMap);
             parameters = Parameter.parseParameters(this.getApi(), version, yamlMap);
@@ -154,6 +157,33 @@ public class Function implements VariableStore {
 
     public synchronized ValueString getUrl() {
         return url;
+    }
+
+    public synchronized ValueString getEnabled() {
+        return enabled;
+    }
+
+    /**
+     * Whether the function may run now. No `enabled` setting means always. Otherwise its value (a value string, so
+     * a variable or a handler value) must not be empty, "false", "0", "no" or "off"; a value that can't be worked
+     * out counts as off.
+     */
+    public boolean isEnabled(VariableStore store) {
+        ValueString e = getEnabled();
+        if (e == null) {
+            return true;
+        }
+        try {
+            String v = e.getValue(store);
+            if (v == null) {
+                return false;
+            }
+            v = v.trim().toLowerCase();
+            return !(v.isEmpty() || v.equals("false") || v.equals("0") || v.equals("no") || v.equals("off"));
+        } catch (Throwable ex) {
+            logger.debug("Could not read the enabled setting: " + ex.getMessage());
+            return false;
+        }
     }
 
     public synchronized Method getMethod() {

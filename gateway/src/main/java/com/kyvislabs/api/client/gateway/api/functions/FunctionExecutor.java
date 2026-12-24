@@ -24,6 +24,7 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
     private VariableStore store;
     private long startTime;
     private LastResult result;
+    private boolean skipped;
 
     public FunctionExecutor(Logger logger, Function function, VariableStore store) {
         this.logger = logger;
@@ -252,6 +253,13 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
     private Integer execute() {
         Integer ret = null;
 
+        // Switched off by its `enabled` setting: no request, and the status tags are left as they are.
+        if (!function.isEnabled(store)) {
+            skipped = true;
+            logger.debug("Not enabled, skipped");
+            return null;
+        }
+
         try {
             long functionStartTime = System.currentTimeMillis();
             startTime = functionStartTime;
@@ -301,7 +309,7 @@ public class FunctionExecutor implements Runnable, Callable<Integer> {
     /** Runs on the calling thread and returns this execution's result (never null). */
     public LastResult executeForResult() {
         execute();
-        return result != null ? result : new LastResult(null, null, null, System.currentTimeMillis(), 0, false, "Function did not execute", false);
+        return result != null ? result : new LastResult(null, null, null, System.currentTimeMillis(), 0, false, skipped ? "Function is not enabled" : "Function did not execute", false);
     }
 
     @Override
