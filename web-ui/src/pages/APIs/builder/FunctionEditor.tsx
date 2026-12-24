@@ -465,6 +465,12 @@ const FunctionEditor = ({ base, isHandle }: FunctionEditorProps) => {
             defaultValue="none"
           />
           <TextField path={[...base, 'responseFormat', 'value']} label="Format value" />
+          <TextField
+            path={[...base, 'enabled']}
+            label="Enabled"
+            placeholder="{{var::useEvents}}"
+            help="Leave empty to always run. Otherwise the function runs only while this is not empty, false, 0, no or off."
+          />
           <AllowedCodes base={base} />
           <BoolField path={[...base, 'redirectNoHeaders']} label="Follow redirects without headers" />
           <BoolField path={[...base, 'cacheResult']} label="Keep last result across restarts" help="For system.api.getLastResult." />

@@ -773,6 +773,9 @@ The HTTP method to use. Possible values are:
 
 Default value is *get*.
 ___
+**enabled** string *(optional)* *([value string](#value-string))*
+Switches the function on or off, for example from a variable: `enabled: "{{var::useEvents}}"`. It is read each time the function is about to run (on its schedule, from another function, a tag write handler or scripting). When it comes out empty, `false`, `0`, `no` or `off`, the run is skipped: no request is sent and the function's status tags are left as they are. Leave it out to always run.
+___
 **depends** string *(optional)*
 The name of the function that this function depends on. It forces the function to be called first.
 ___
