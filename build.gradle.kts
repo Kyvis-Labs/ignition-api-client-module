@@ -8,6 +8,7 @@
  */
 
 import java.util.Date
+import java.util.TimeZone
 import java.text.SimpleDateFormat
 
 plugins {
@@ -16,8 +17,12 @@ plugins {
 
 val sdk_version by extra("8.3.0")
 
+val moduleBaseVersion = (findProperty("releaseVersion") as String?)?.takeIf { it.isNotBlank() } ?: "8.3.0"
+val buildStamp = (findProperty("buildStamp") as String?)?.takeIf { it.isNotBlank() }
+    ?: SimpleDateFormat("yyyyMMddHH").apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+
 allprojects {
-    version = "2.0.0"
+    version = moduleBaseVersion
 }
 
 ignitionModule {
@@ -38,7 +43,7 @@ ignitionModule {
     /*
      * Version of the module.  Here being set to the same version that gradle uses, up above in this file.
      */
-    moduleVersion.set("${project.version}.${SimpleDateFormat("yyyyMMddHH").format(Date())}")
+    moduleVersion.set("${project.version}.$buildStamp")
 
     moduleDescription.set("A module to easily interface with REST APIs in Ignition")
 
@@ -119,8 +124,13 @@ ignitionModule {
     license.set("license.html")
 
     /*
-     * Optional unsigned modl settings. If true, modl signing will be skipped. This is not for production and should
-     * be used merely for development testing
+     * Optional unsigned modl settings. Signed automatically when ignition.signing.keystoreFile is provided
+     * (see scripts/build.sh and .github/workflows/release.yml); unsigned for local development builds.
      */
-    skipModlSigning.set(true)
+    skipModlSigning.set(!hasProperty("ignition.signing.keystoreFile"))
+}
+
+// moduleContent is not cleared between builds, so a version change without clean fails zipModule.
+tasks.named("assembleModlStructure") {
+    doFirst { delete(layout.buildDirectory.dir("moduleContent")) }
 }

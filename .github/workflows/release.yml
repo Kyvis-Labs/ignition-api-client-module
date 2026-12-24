@@ -1,0 +1,92 @@
+# Pushing a tag like v8.3.0 (on main) or v2027.2.0 (on ignition-2027)
+# builds the module, signs it and publishes a GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::tag must look like v8.3.0"; exit 1; }
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          echo "ORG_GRADLE_PROJECT_releaseVersion=${TAG#v}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Build unsigned before the signing key exists on this runner so dependency scripts never see it.
+      - name: Build and verify unsigned module
+        run: ./gradlew build --console=plain
+
+      - name: Prepare signing key
+        env:
+          PFX_BASE64: ${{ secrets.API_CLIENT_SIGNING_PFX_BASE64 }}
+          KEY_PASSWORD: ${{ secrets.API_CLIENT_SIGNING_PASSWORD }}
+        run: |
+          [ -n "$PFX_BASE64" ] && [ -n "$KEY_PASSWORD" ] || { echo "::error::signing secrets are not set"; exit 1; }
+          keys="$RUNNER_TEMP/keys"
+          mkdir -m 700 "$keys"
+          printenv PFX_BASE64 | base64 -d > "$keys/module-signing.pfx"
+          printenv KEY_PASSWORD | tr -d '\n' > "$keys/module-signing.password"
+          keytool -exportcert -rfc -alias kyvis-module-signing -keystore "$keys/module-signing.pfx" \
+            -storepass:env KEY_PASSWORD -file "$keys/module-signing.crt"
+          echo "SIGNING_DIR=$keys" >> "$GITHUB_ENV"
+
+      - name: Build signed module
+        run: scripts/build.sh -x test
+
+      - name: Remove signing key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
+
+      - name: Check signature and stage
+        run: |
+          mkdir -p dist
+          f=build/api-client.modl
+          [ -f "$f" ] || { echo "::error::expected signed module at $f"; ls -la build; exit 1; }
+          unzip -l "$f" | grep -q signatures.properties || { echo "::error::$f has no signatures"; exit 1; }
+          full=$(unzip -p "$f" module.xml | sed -n 's:.*<version>\(.*\)</version>.*:\1:p' | head -1)
+          [[ "$full" =~ ^${VERSION//./\\.}\.[0-9]{10}$ ]] || { echo "::error::module version $full is not $VERSION.yyyyMMddHH"; exit 1; }
+          req=$(unzip -p "$f" module.xml | sed -n 's:.*<requiredIgnitionVersion>\(.*\)</requiredIgnitionVersion>.*:\1:p' | head -1)
+          ignition_line=$(echo "$req" | cut -d. -f1-2)
+          [ -n "$ignition_line" ] || { echo "::error::could not parse requiredIgnitionVersion from module.xml"; exit 1; }
+          [[ "$VERSION" == "${ignition_line}."* ]] || { echo "::error::tag version $VERSION does not match Ignition line $ignition_line"; exit 1; }
+          echo "FULL_VERSION=$full" >> "$GITHUB_ENV"
+          echo "IGNITION_LINE=$ignition_line" >> "$GITHUB_ENV"
+          echo "REQUIRED_IGNITION=$req" >> "$GITHUB_ENV"
+          cp "$f" "dist/API-Client-${full}.modl"
+          cd dist && sha256sum *.modl > SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev=$(git tag --merged "$TAG" --list "v${IGNITION_LINE}.*" --sort=-v:refname | grep -vxF "$TAG" | head -1)
+          flags=(--verify-tag --generate-notes --title "v$FULL_VERSION")
+          if [ -n "$prev" ]; then
+            flags+=(--notes-start-tag "$prev")
+          fi
+          if [[ "$REQUIRED_IGNITION" =~ -(alpha|beta|rc) ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" dist/*.modl dist/SHA256SUMS "${flags[@]}"
